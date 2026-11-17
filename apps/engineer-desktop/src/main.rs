@@ -11,8 +11,6 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread;
 
-pub const SAMPLE_URDF: &str = include_str!("../../../examples/robots/sample_arm.urdf");
-
 #[derive(Clone)]
 struct SharedState {
     world: World,
@@ -276,31 +274,8 @@ int main() {
             build_output: String::new(),
             language: "cpp".into(),
             left_tab: LeftTab::Files,
-            right_tab: RightTab::Slides,
+            right_tab: RightTab::Code,
             model_scale_input: format!("{}", SceneOptions::default().model_scale),
-        }
-    }
-
-    fn load_sample_robot(&mut self) {
-        match engineer_core::parse_urdf(SAMPLE_URDF) {
-            Ok(mut robot) => {
-                robot.rebuild_indices();
-                let name = robot.name.clone();
-                let mut st = self.shared.lock().expect("shared state lock");
-                st.world.robots.clear();
-                st.world.objects.clear();
-                st.world.add_robot(robot);
-                st.active_robot = 0;
-                drop(st);
-                let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
-                self.camera.target = target;
-                self.camera.radius = radius;
-                self.camera.ortho_height = radius;
-                self.status = format!("Loaded sample robot: {}", name);
-            }
-            Err(e) => {
-                self.status = format!("Error loading sample robot: {}", e);
-            }
         }
     }
 
@@ -334,7 +309,8 @@ int main() {
                     st.active_robot = 0;
                     drop(st);
 
-                    let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
+                    let (target, radius) =
+                        Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
                     self.camera.target = target;
                     self.camera.radius = radius;
                     self.camera.ortho_height = radius;
@@ -363,6 +339,55 @@ int main() {
             }
         } else {
             self.status = "No file selected".into();
+        }
+    }
+
+    /// Compile the editor source with the selected language/SDK.
+    fn build_program(&mut self) {
+        let (source, compiler, std_flag, include) = if self.language == "c" {
+            ("/tmp/eng_main.c", "clang", "-std=c11", "sdk/c")
+        } else {
+            ("/tmp/eng_main.cpp", "clang++", "-std=c++17", "sdk/cpp")
+        };
+        let _ = std::fs::write(source, &self.code);
+        let output = std::process::Command::new(compiler)
+            .args([std_flag, "-I", include, source, "-o", "/tmp/eng_prog"])
+            .current_dir(
+                std::env::current_dir()
+                    .unwrap_or(std::path::PathBuf::from(".")),
+            )
+            .output();
+        match output {
+            Ok(output) => {
+                self.build_output =
+                    String::from_utf8_lossy(&output.stdout).to_string();
+                self.build_output += &String::from_utf8_lossy(&output.stderr);
+                if output.status.success() {
+                    self.build_output += "\nBuild OK";
+                } else {
+                    self.build_output += "\nBuild FAILED";
+                }
+            }
+            Err(error) => {
+                self.build_output = format!("Failed to run {}: {}", compiler, error);
+            }
+        }
+    }
+
+    /// Run the compiled program, passing the Engineer TCP port.
+    fn run_program(&mut self) {
+        let port = std::fs::read_to_string("/tmp/engineer.port").unwrap_or_default();
+        let mut command = std::process::Command::new("/tmp/eng_prog");
+        command.env("ENGINEER_PORT", port.trim());
+        match command.output() {
+            Ok(output) => {
+                self.build_output =
+                    String::from_utf8_lossy(&output.stdout).to_string();
+                self.build_output += &String::from_utf8_lossy(&output.stderr);
+            }
+            Err(error) => {
+                self.build_output = format!("Run failed: {}", error);
+            }
         }
     }
 }
@@ -487,363 +512,325 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         apply_theme(ctx, &self.tokens);
 
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("Open URDF...").clicked() {
-                        ui.close();
-                        self.open_urdf_dialog();
-                    }
-                    if ui.button("Load Sample Robot").clicked() {
-                        ui.close();
-                        self.load_sample_robot();
-                    }
-                    if ui.button("Open Project...").clicked() {
-                        ui.close();
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Project", &["eng", "json"])
-                            .pick_file()
-                        {
-                            match Project::load(path.to_str().unwrap_or("")) {
-                                Ok(project) => {
-                                    self.mode_input = project.appearance.mode.clone();
-                                    self.accent_input = project.appearance.accent.clone();
-                                    self.tokens = tokens_for(
-                                        &project.appearance.mode,
-                                        &project.appearance.accent,
-                                    );
-                                    self.project = project;
-                                    self.status = format!("Loaded project from {}", path.display());
-                                }
-                                Err(error) => {
-                                    self.status = format!("Failed to load {}: {}", path.display(), error);
+        // Top panel: menu bar + status (fixed, not resizable)
+        egui::TopBottomPanel::top("toolbar")
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    ui.menu_button("File", |ui| {
+                        if ui.button("Open URDF...").clicked() {
+                            ui.close();
+                            self.open_urdf_dialog();
+                        }
+                        if ui.button("Open Project...").clicked() {
+                            ui.close();
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Project", &["eng", "json"])
+                                .pick_file()
+                            {
+                                match Project::load(path.to_str().unwrap_or("")) {
+                                    Ok(project) => {
+                                        self.mode_input =
+                                            project.appearance.mode.clone();
+                                        self.accent_input =
+                                            project.appearance.accent.clone();
+                                        self.tokens = tokens_for(
+                                            &project.appearance.mode,
+                                            &project.appearance.accent,
+                                        );
+                                        self.project = project;
+                                        self.status =
+                                            format!("Loaded project from {}", path.display());
+                                    }
+                                    Err(error) => {
+                                        self.status =
+                                            format!("Failed to load {}: {}", path.display(), error);
+                                    }
                                 }
                             }
                         }
-                    }
-                    if ui.button("Save Project As...").clicked() {
-                        ui.close();
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Project", &["eng", "json"])
-                            .save_file()
-                        {
-                            match self.project.save(path.to_str().unwrap_or("")) {
-                                Ok(_) => self.status = format!("Saved to {}", path.display()),
-                                Err(error) => self.status = format!("Save failed: {}", error),
+                        if ui.button("Save Project As...").clicked() {
+                            ui.close();
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Project", &["eng", "json"])
+                                .save_file()
+                            {
+                                match self.project.save(path.to_str().unwrap_or("")) {
+                                    Ok(_) => {
+                                        self.status = format!("Saved to {}", path.display());
+                                    }
+                                    Err(error) => {
+                                        self.status = format!("Save failed: {}", error);
+                                    }
+                                }
                             }
                         }
-                    }
-                    if ui.button("New Project").clicked() {
-                        ui.close();
-                        self.project = Project::new("untitled");
-                        self.shared = Arc::new(std::sync::Mutex::new(SharedState::new()));
-                        self.camera = Camera::default();
-                        self.selected = None;
-                        self.status = "New project".into();
-                    }
-                    ui.separator();
-                    if ui.button("Quit").clicked() {
-                        std::process::exit(0);
-                    }
-                });
+                        if ui.button("New Project").clicked() {
+                            ui.close();
+                            self.project = Project::new("untitled");
+                            self.shared = Arc::new(std::sync::Mutex::new(SharedState::new()));
+                            self.camera = Camera::default();
+                            self.selected = None;
+                            self.status = "New project".into();
+                        }
+                        ui.separator();
+                        if ui.button("Quit").clicked() {
+                            std::process::exit(0);
+                        }
+                    });
 
-                ui.menu_button("Edit", |ui| {
-                    if ui.button("Appearance...").clicked() {
-                        ui.close();
-                    }
-                    if ui.button("UI Settings...").clicked() {
-                        ui.close();
-                    }
-                });
+                    ui.menu_button("Edit", |ui| {
+                        if ui.button("Appearance...").clicked() {
+                            ui.close();
+                        }
+                        if ui.button("UI Settings...").clicked() {
+                            ui.close();
+                        }
+                    });
 
-                ui.menu_button("View", |ui| {
-                    ui.label("Camera Presets:");
-                    if ui.button("Isometric View").clicked() {
-                        ui.close();
-                        self.camera.set_preset(CameraPreset::Isometric);
-                    }
-                    if ui.button("Top View").clicked() {
-                        ui.close();
-                        self.camera.set_preset(CameraPreset::Top);
-                    }
-                    if ui.button("Front View").clicked() {
-                        ui.close();
-                        self.camera.set_preset(CameraPreset::Front);
-                    }
-                    if ui.button("Right View").clicked() {
-                        ui.close();
-                        self.camera.set_preset(CameraPreset::Right);
-                    }
-                    if ui.button("Reset / Frame Fit").clicked() {
-                        ui.close();
-                        let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
-                        self.camera.target = target;
-                        self.camera.radius = radius;
-                        self.camera.ortho_height = radius;
-                    }
-                    ui.separator();
-                    ui.label("Projection:");
-                    let is_ortho = self.camera.projection == ProjectionMode::Orthographic;
-                    if ui.selectable_label(!is_ortho, "Perspective").clicked() {
-                        self.camera.projection = ProjectionMode::Perspective;
-                        ui.close();
-                    }
-                    if ui.selectable_label(is_ortho, "Orthographic").clicked() {
-                        self.camera.projection = ProjectionMode::Orthographic;
-                        ui.close();
-                    }
-                    ui.separator();
-                    ui.checkbox(&mut self.scene_options.show_grid, "Floor Grid");
-                    ui.checkbox(&mut self.scene_options.show_axes, "Coordinate Axes");
+                    ui.menu_button("View", |ui| {
+                        ui.label("Camera Presets:");
+                        if ui.button("Isometric View").clicked() {
+                            ui.close();
+                            self.camera.set_preset(CameraPreset::Isometric);
+                        }
+                        if ui.button("Top View").clicked() {
+                            ui.close();
+                            self.camera.set_preset(CameraPreset::Top);
+                        }
+                        if ui.button("Front View").clicked() {
+                            ui.close();
+                            self.camera.set_preset(CameraPreset::Front);
+                        }
+                        if ui.button("Right View").clicked() {
+                            ui.close();
+                            self.camera.set_preset(CameraPreset::Right);
+                        }
+                        if ui.button("Reset / Frame Fit").clicked() {
+                            ui.close();
+                            let (target, radius) =
+                                Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
+                            self.camera.target = target;
+                            self.camera.radius = radius;
+                            self.camera.ortho_height = radius;
+                        }
+                        ui.separator();
+                        ui.label("Projection:");
+                        let is_ortho =
+                            self.camera.projection == ProjectionMode::Orthographic;
+                        if ui.selectable_label(!is_ortho, "Perspective").clicked() {
+                            self.camera.projection = ProjectionMode::Perspective;
+                            ui.close();
+                        }
+                        if ui.selectable_label(is_ortho, "Orthographic").clicked() {
+                            self.camera.projection = ProjectionMode::Orthographic;
+                            ui.close();
+                        }
+                        ui.separator();
+                        ui.checkbox(&mut self.scene_options.show_grid, "Floor Grid");
+                        ui.checkbox(&mut self.scene_options.show_axes, "Coordinate Axes");
+                    });
                 });
-
+                ui.separator();
                 ui.label(&self.status);
             });
-        });
 
-        // Left panel: scene explorer
-        egui::SidePanel::left("left_panel").resizable(true).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.selectable_label(self.left_tab == LeftTab::Files, "Files").clicked() {
-                    self.left_tab = LeftTab::Files;
-                }
-                if ui.selectable_label(self.left_tab == LeftTab::Placeholder, "Placeholder").clicked()
-                {
-                    self.left_tab = LeftTab::Placeholder;
-                }
-            });
-            ui.separator();
-            match self.left_tab {
-                LeftTab::Files => {
-                    ui.heading("Scene Explorer");
-                    let (robots, objects) = {
-                        let st = self.shared.lock().expect("shared state lock");
-                        let robots: Vec<(String, Vec<String>, Vec<String>)> = st
-                            .world
-                            .robots
-                            .iter()
-                            .map(|robot| {
-                                (
-                                    robot.name.clone(),
-                                    robot.links.iter().map(|link| link.name.clone()).collect(),
-                                    robot
-                                        .joints
-                                        .iter()
-                                        .map(|joint| format!("{} ({})", joint.name, joint.joint_type))
-                                        .collect(),
-                                )
-                            })
-                            .collect();
-                        let objects: Vec<(String, String)> = st
-                            .world
-                            .objects
-                            .iter()
-                            .map(|object| (object.kind.clone(), object.id.clone()))
-                            .collect();
-                        (robots, objects)
-                    };
-
-                    if robots.is_empty() && objects.is_empty() {
-                        ui.label("No objects in world.");
-                        if ui.button("Load Sample Robot").clicked() {
-                            self.load_sample_robot();
-                        }
-                    }
-
-                    for (name, links, joints) in robots {
-                        ui.collapsing(format!("Robot: {}", name), |ui| {
-                            for link in links {
-                                if ui
-                                    .selectable_label(self.selected.as_deref() == Some(link.as_str()), link.as_str())
-                                    .clicked()
-                                {
-                                    self.selected = Some(link.clone());
-                                }
-                            }
-                            for joint in joints {
-                                if ui
-                                    .selectable_label(self.selected.as_deref() == Some(joint.as_str()), joint.as_str())
-                                    .clicked()
-                                {
-                                    self.selected = Some(joint.clone());
-                                }
-                            }
-                        });
-                    }
-                    for (kind, id) in objects {
-                        if ui
-                            .selectable_label(
-                                self.selected.as_deref() == Some(id.as_str()),
-                                format!("{}: {}", kind, id),
-                            )
-                            .clicked()
-                        {
-                            self.selected = Some(id.clone());
-                        }
-                    }
-                }
-                LeftTab::Placeholder => {
-                    ui.heading("Properties");
-                    if let Some(sel) = &self.selected {
-                        ui.label(format!("Selected: {}", sel));
-                    } else {
-                        ui.label("Select an object or link to view properties.");
-                    }
-                }
-            }
-        });
-
-        // Right panel: joint sliders and the code editor
-        egui::SidePanel::right("right_panel").resizable(true).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.selectable_label(self.right_tab == RightTab::Slides, "Joints").clicked() {
-                    self.right_tab = RightTab::Slides;
-                }
-                if ui.selectable_label(self.right_tab == RightTab::Code, "Code").clicked() {
-                    self.right_tab = RightTab::Code;
-                }
-            });
-            ui.separator();
-            match self.right_tab {
-                RightTab::Slides => {
-                    ui.heading("Joint Controls");
-                    let mut st = self.shared.lock().expect("shared state lock");
-                    if st.world.robots.is_empty() {
-                        ui.label("No robot loaded.");
-                        drop(st);
-                        if ui.button("Load Sample Robot").clicked() {
-                            self.load_sample_robot();
-                        }
-                    } else {
-                        let active = st.active_robot;
-                        let robot = &mut st.world.robots[active];
-                        for index in 0..robot.joints.len() {
-                            ui.label(robot.joints[index].name.clone());
-                            let joint = robot.joints[index].clone();
-                            let mut value = robot.joint_values[index];
-                            if ui.add(egui::Slider::new(&mut value, joint.lower..=joint.upper)).changed()
-                            {
-                                robot.joint_values[index] = value;
-                            }
-                        }
-                    }
-                }
-                RightTab::Code => {
-                    ui.heading("Code Editor");
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::multiline(&mut self.code)
-                                    .code_editor()
-                                    .desired_rows(20)
-                                    .desired_width(f32::INFINITY),
-                            );
-                        });
-                }
-            }
-        });
-
-        // Bottom panel: build/run output. Always visible and resizable; it never
-        // auto-shrinks and the log area fills the panel height.
-        egui::TopBottomPanel::bottom("prog")
+        // Left panel: scene explorer (docked)
+        egui::SidePanel::left("scene_explorer")
             .resizable(true)
-            .min_height(140.0)
-            .default_height(200.0)
+            .default_width(260.0)
+            .min_width(160.0)
+            .show(ctx, |ui| {
+                ui.heading("Scene Explorer");
+                let (robots, objects) = {
+                    let st = self.shared.lock().expect("shared state lock");
+                    let robots: Vec<(String, Vec<String>, Vec<String>)> = st
+                        .world
+                        .robots
+                        .iter()
+                        .map(|robot| {
+                            (
+                                robot.name.clone(),
+                                robot
+                                    .links
+                                    .iter()
+                                    .map(|link| link.name.clone())
+                                    .collect(),
+                                robot
+                                    .joints
+                                    .iter()
+                                    .map(|joint| {
+                                        format!("{} ({})", joint.name, joint.joint_type)
+                                    })
+                                    .collect(),
+                            )
+                        })
+                        .collect();
+                    let objects: Vec<(String, String)> = st
+                        .world
+                        .objects
+                        .iter()
+                        .map(|object| (object.kind.clone(), object.id.clone()))
+                        .collect();
+                    (robots, objects)
+                };
+
+                if robots.is_empty() && objects.is_empty() {
+                    ui.label("No objects in world.");
+                    ui.label("Use File -> Open URDF to load a robot model.");
+                }
+
+                for (name, links, joints) in robots {
+                    ui.collapsing(format!("Robot: {}", name), |ui| {
+                        for link in links {
+                            if ui
+                                .selectable_label(
+                                    self.selected.as_deref() == Some(link.as_str()),
+                                    link.as_str(),
+                                )
+                                .clicked()
+                            {
+                                self.selected = Some(link.clone());
+                            }
+                        }
+                        for joint in joints {
+                            if ui
+                                .selectable_label(
+                                    self.selected.as_deref() == Some(joint.as_str()),
+                                    joint.as_str(),
+                                )
+                                .clicked()
+                            {
+                                self.selected = Some(joint.clone());
+                            }
+                        }
+                    });
+                }
+                for (kind, id) in objects {
+                    if ui
+                        .selectable_label(
+                            self.selected.as_deref() == Some(id.as_str()),
+                            format!("{}: {}", kind, id),
+                        )
+                        .clicked()
+                    {
+                        self.selected = Some(id.clone());
+                    }
+                }
+            });
+
+        // Right panel: joint sliders + code editor (docked)
+        egui::SidePanel::right("right_panel")
+            .resizable(true)
+            .default_width(340.0)
+            .min_width(200.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("Build / Log");
-                    ui.separator();
-                    ui.label("Lang:");
-                    ui.selectable_value(&mut self.language, "cpp".into(), "C++");
-                    ui.selectable_value(&mut self.language, "c".into(), "C");
-                    ui.separator();
-                    if ui.button("Build").clicked() {
-                        let (source, compiler, std_flag, include) =
-                            if self.language == "c" {
-                                ("/tmp/eng_main.c", "clang", "-std=c11", "sdk/c")
-                            } else {
-                                ("/tmp/eng_main.cpp", "clang++", "-std=c++17", "sdk/cpp")
-                            };
-                        let _ = std::fs::write(source, &self.code);
-                        let output = std::process::Command::new(compiler)
-                            .args([std_flag, "-I", include, source, "-o", "/tmp/eng_prog"])
-                            .current_dir(
-                                std::env::current_dir()
-                                    .unwrap_or(std::path::PathBuf::from(".")),
-                            )
-                            .output();
-                        match output {
-                            Ok(output) => {
-                                self.build_output =
-                                    String::from_utf8_lossy(&output.stdout).to_string();
-                                self.build_output += &String::from_utf8_lossy(&output.stderr);
-                                if output.status.success() {
-                                    self.build_output += "\nBuild OK";
-                                } else {
-                                    self.build_output += "\nBuild FAILED";
-                                }
-                            }
-                            Err(error) => {
-                                self.build_output = format!("Failed to run {}: {}", compiler, error)
-                            }
-                        }
-                    }
-                    if ui.button("Run").clicked() {
-                        let port = std::fs::read_to_string("/tmp/engineer.port")
-                            .unwrap_or_default();
-                        let mut command = std::process::Command::new("/tmp/eng_prog");
-                        command.env("ENGINEER_PORT", port.trim());
-                        match command.output() {
-                            Ok(output) => {
-                                self.build_output =
-                                    String::from_utf8_lossy(&output.stdout).to_string();
-                                self.build_output += &String::from_utf8_lossy(&output.stderr);
-                            }
-                            Err(error) => {
-                                self.build_output = format!("Run failed: {}", error)
-                            }
-                        }
-                    }
-                    ui.separator();
-                    ui.label("Model scale:");
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.model_scale_input)
-                                .desired_width(50.0),
-                        )
-                        .lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    if ui.selectable_label(self.right_tab == RightTab::Slides, "Joints").clicked()
                     {
-                        if let Ok(s) = self.model_scale_input.parse::<f32>() {
-                            self.scene_options.model_scale = s.max(1e-4);
-                        }
+                        self.right_tab = RightTab::Slides;
                     }
-                    if ui.button("Apply").clicked() {
-                        if let Ok(s) = self.model_scale_input.parse::<f32>() {
-                            self.scene_options.model_scale = s.max(1e-4);
-                        }
+                    if ui.selectable_label(self.right_tab == RightTab::Code, "Code").clicked() {
+                        self.right_tab = RightTab::Code;
                     }
                 });
                 ui.separator();
-                let log_height = ui.available_height().max(60.0) - 24.0;
+                match self.right_tab {
+                    RightTab::Slides => {
+                        ui.heading("Joint Controls");
+                        let mut st = self.shared.lock().expect("shared state lock");
+                        if st.world.robots.is_empty() {
+                            ui.label("No robot loaded.");
+                            drop(st);
+                        } else {
+                            let active = st.active_robot;
+                            let robot = &mut st.world.robots[active];
+                            for index in 0..robot.joints.len() {
+                                ui.label(robot.joints[index].name.clone());
+                                let joint = robot.joints[index].clone();
+                                let mut value = robot.joint_values[index];
+                                if ui
+                                    .add(egui::Slider::new(&mut value, joint.lower..=joint.upper))
+                                    .changed()
+                                {
+                                    robot.joint_values[index] = value;
+                                }
+                            }
+                        }
+                    }
+                    RightTab::Code => {
+                        ui.heading("Code Editor");
+                        ui.horizontal(|ui| {
+                            if ui.button("Build").clicked() {
+                                self.build_program();
+                            }
+                            if ui.button("▶ Run").clicked() {
+                                self.run_program();
+                            }
+                            ui.separator();
+                            ui.label("Lang:");
+                            ui.selectable_value(&mut self.language, "cpp".into(), "C++");
+                            ui.selectable_value(&mut self.language, "c".into(), "C");
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.code)
+                                        .code_editor()
+                                        .desired_rows(24)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                    }
+                }
+            });
+
+        // Bottom panel: build / log output. Always visible and resizable; the
+        // log area fills the panel height so resizing never leaves dead space.
+        egui::TopBottomPanel::bottom("build_log")
+            .resizable(true)
+            .min_height(120.0)
+            .default_height(220.0)
+            .show(ctx, |ui| {
+                ui.heading("Build / Log");
+                ui.separator();
+                ui.label("Model scale:");
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.model_scale_input)
+                            .desired_width(50.0),
+                    )
+                    .lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                {
+                    if let Ok(s) = self.model_scale_input.parse::<f32>() {
+                        self.scene_options.model_scale = s.max(1e-4);
+                    }
+                }
+                if ui.button("Apply").clicked() {
+                    if let Ok(s) = self.model_scale_input.parse::<f32>() {
+                        self.scene_options.model_scale = s.max(1e-4);
+                    }
+                }
+                ui.separator();
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height(log_height)
                     .show(ui, |ui| {
                         ui.add(
                             egui::TextEdit::multiline(&mut self.build_output)
                                 .code_editor()
-                                .desired_rows(6)
                                 .desired_width(f32::INFINITY)
                                 .interactive(false),
                         );
                     });
             });
 
-        // Central panel: 3D viewport
+        // Central panel: 3D viewport (MUST be last in dock order)
         egui::CentralPanel::default().show(ctx, |ui| {
-            let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+            let (rect, response) =
+                ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
             let ppp = ctx.pixels_per_point();
             let width = (rect.width().max(10.0) * ppp) as u32;
             let height = (rect.height().max(10.0) * ppp) as u32;
@@ -889,7 +876,8 @@ impl eframe::App for App {
 
             // Double click to Frame Fit
             if response.double_clicked() {
-                let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
+                let (target, radius) =
+                    Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
                 self.camera.target = target;
                 self.camera.radius = radius;
                 self.camera.ortho_height = radius;
@@ -901,7 +889,8 @@ impl eframe::App for App {
                     let pick_aspect = width as f32 / height.max(1) as f32;
                     let nx = (pointer_pos.x - rect.min.x) / rect.width().max(1.0) * 2.0 - 1.0;
                     let ny = 1.0 - (pointer_pos.y - rect.min.y) / rect.height().max(1.0) * 2.0;
-                    let (ray_origin, ray_dir) = self.camera.screen_to_ray(nx, ny, pick_aspect);
+                    let (ray_origin, ray_dir) =
+                        self.camera.screen_to_ray(nx, ny, pick_aspect);
                     let st = self.shared.lock().expect("shared state lock");
                     let mut best_t = f32::INFINITY;
                     let mut best_name: Option<String> = None;
@@ -910,9 +899,15 @@ impl eframe::App for App {
                     for robot in &st.world.robots {
                         let transforms = fk(robot);
                         for link in &robot.links {
-                            let base_tf = transforms.get(&link.name).copied().unwrap_or(Mat4::IDENTITY);
+                            let base_tf = transforms
+                                .get(&link.name)
+                                .copied()
+                                .unwrap_or(Mat4::IDENTITY);
                             for visual in &link.visuals {
-                                let origin = Mat4::from_rotation_translation(visual.origin_r_quat(), visual.origin_t_vec());
+                                let origin = Mat4::from_rotation_translation(
+                                    visual.origin_r_quat(),
+                                    visual.origin_t_vec(),
+                                );
                                 let full_tf = scale_mat * (base_tf * origin);
                                 let (lmin, lmax) = geom_aabb(&visual.geom);
                                 let (wmin, wmax) = world_aabb(full_tf, lmin, lmax);
@@ -959,7 +954,10 @@ impl eframe::App for App {
                     &render_state.queue,
                 ));
             }
-            let resources = self.viewport_resources.as_mut().expect("viewport resources");
+            let resources = self
+                .viewport_resources
+                .as_mut()
+                .expect("viewport resources");
             let resized = resources.ensure_size(width, height);
             let aspect = width as f32 / height.max(1) as f32;
             let uniforms = Uniforms {
@@ -977,7 +975,8 @@ impl eframe::App for App {
             };
 
             resources.render(&vertices, &indices, &uniforms, clear_color);
-            let texture_id = resources.register(&render_state.renderer, resized);
+            let texture_id =
+                resources.register(&render_state.renderer, resized);
 
             ui.painter().image(
                 texture_id,
@@ -995,7 +994,10 @@ impl eframe::App for App {
                 egui::Frame::popup(ui.style())
                     .corner_radius(egui::CornerRadius::same(255))
                     .fill(egui::Color32::from_black_alpha(120))
-                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(60)))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_white_alpha(60),
+                    ))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             if ui.small_button("Iso").on_hover_text("Isometric View").clicked() {
@@ -1010,15 +1012,19 @@ impl eframe::App for App {
                             if ui.small_button("Right").on_hover_text("Right View").clicked() {
                                 self.camera.set_preset(CameraPreset::Right);
                             }
-                            if ui.small_button("Fit").on_hover_text("Frame Fit (Double-click)").clicked() {
-                                let (target, radius) =
-                                    Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
+                            if ui.small_button("Fit").on_hover_text("Frame Fit (Double-click)").clicked()
+                            {
+                                let (target, radius) = Camera::frame_fit(
+                                    &self.shared.lock().expect("lock").world,
+                                    self.scene_options.model_scale,
+                                );
                                 self.camera.target = target;
                                 self.camera.radius = radius;
                                 self.camera.ortho_height = radius;
                             }
                             ui.separator();
-                            let is_ortho = self.camera.projection == ProjectionMode::Orthographic;
+                            let is_ortho =
+                                self.camera.projection == ProjectionMode::Orthographic;
                             if ui.selectable_label(!is_ortho, "Persp").clicked() {
                                 self.camera.projection = ProjectionMode::Perspective;
                             }
@@ -1051,6 +1057,49 @@ mod tests {
     use super::*;
     use engineer_core::parse_urdf;
 
+    const TEST_URDF: &str = r#"<?xml version="1.0"?>
+<robot name="sample_arm">
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0.1" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.2" length="0.2"/></geometry>
+    </visual>
+  </link>
+  <link name="shoulder_link">
+    <visual>
+      <origin xyz="0 0 0.2" rpy="0 0 0"/>
+      <geometry><box size="0.15 0.15 0.4"/></geometry>
+    </visual>
+  </link>
+  <link name="elbow_link">
+    <visual>
+      <origin xyz="0 0 0.2" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.06" length="0.4"/></geometry>
+    </visual>
+  </link>
+  <link name="wrist_link">
+    <visual>
+      <origin xyz="0 0 0.1" rpy="0 0 0"/>
+      <geometry><sphere radius="0.08"/></geometry>
+    </visual>
+  </link>
+  <joint name="joint_base_shoulder" type="revolute">
+    <parent link="base_link"/><child link="shoulder_link"/>
+    <origin xyz="0 0 0.2" rpy="0 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-3.14159" upper="3.14159"/>
+  </joint>
+  <joint name="joint_shoulder_elbow" type="revolute">
+    <parent link="shoulder_link"/><child link="elbow_link"/>
+    <origin xyz="0 0 0.4" rpy="0 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-2.0944" upper="2.0944"/>
+  </joint>
+  <joint name="joint_elbow_wrist" type="revolute">
+    <parent link="elbow_link"/><child link="wrist_link"/>
+    <origin xyz="0 0 0.4" rpy="0 0 0"/><axis xyz="1 0 0"/>
+    <limit lower="-1.5708" upper="1.5708"/>
+  </joint>
+</robot>"#;
+
     #[test]
     fn test_clean_project_state() {
         let st = SharedState::new();
@@ -1061,7 +1110,7 @@ mod tests {
 
     #[test]
     fn test_sample_robot_urdf_parses() {
-        let robot = parse_urdf(SAMPLE_URDF).expect("sample robot must parse cleanly");
+        let robot = parse_urdf(TEST_URDF).expect("sample robot must parse cleanly");
         assert_eq!(robot.name, "sample_arm");
         assert_eq!(robot.links.len(), 4);
         assert_eq!(robot.joints.len(), 3);
@@ -1073,7 +1122,7 @@ mod tests {
     #[test]
     fn test_handle_cmd_joints_and_positions() {
         let mut st = SharedState::new();
-        let mut robot = parse_urdf(SAMPLE_URDF).unwrap();
+        let mut robot = parse_urdf(TEST_URDF).unwrap();
         robot.rebuild_indices();
         st.world.add_robot(robot);
 
