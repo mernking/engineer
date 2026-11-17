@@ -35,13 +35,14 @@ pub fn load_mesh_scaled(path: &str, scale: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) 
     let (mut verts, idx) = match mesh {
         Some(m) if !m.0.is_empty() => m,
         _ => {
-            // If mesh failed to load or file not found, generate a visible placeholder marker
-            // so the user can see where the link is rather than having a completely invisible model
+            // If mesh failed to load or file not found, generate a visible
+            // placeholder marker so the user can see where the link is rather
+            // than having a completely invisible model.
             eprintln!("Warning: Mesh file could not be loaded: {}", path);
             gen_box(
-                0.15 * scale[0].abs().max(0.1),
-                0.15 * scale[1].abs().max(0.1),
-                0.15 * scale[2].abs().max(0.1),
+                0.5 * scale[0].abs().max(0.1),
+                0.5 * scale[1].abs().max(0.1),
+                0.5 * scale[2].abs().max(0.1),
             )
         }
     };

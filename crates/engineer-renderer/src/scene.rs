@@ -228,6 +228,20 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
                     color,
                 );
             }
+            // Links with no visuals (common in exported URDFs) still get a
+            // visible placeholder box so the robot structure is never empty.
+            if link.visuals.is_empty() {
+                let (box_verts, box_idx) = gen_mesh(&Geom::Box { size: [0.2 * scale, 0.2 * scale, 0.2 * scale] });
+                let full_tf = scale_mat * (offset * base_tf);
+                push_mesh(
+                    &mut vertices,
+                    &mut indices,
+                    &box_verts,
+                    &box_idx,
+                    full_tf,
+                    [0.5, 0.52, 0.55, 1.0],
+                );
+            }
         }
     }
 
