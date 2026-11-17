@@ -289,7 +289,7 @@ int main() {
                 st.world.add_robot(robot);
                 st.active_robot = 0;
                 drop(st);
-                let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world);
+                let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
                 self.camera.target = target;
                 self.camera.radius = radius;
                 self.camera.ortho_height = radius;
@@ -331,7 +331,7 @@ int main() {
                     st.active_robot = 0;
                     drop(st);
 
-                    let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world);
+                    let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
                     self.camera.target = target;
                     self.camera.radius = radius;
                     self.camera.ortho_height = radius;
@@ -499,7 +499,7 @@ impl eframe::App for App {
                     }
                     if ui.button("Reset / Frame Fit").clicked() {
                         ui.close();
-                        let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world);
+                        let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
                         self.camera.target = target;
                         self.camera.radius = radius;
                         self.camera.ortho_height = radius;
@@ -778,7 +778,7 @@ impl eframe::App for App {
 
             // Double click to Frame Fit
             if response.double_clicked() {
-                let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world);
+                let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
                 self.camera.target = target;
                 self.camera.radius = radius;
                 self.camera.ortho_height = radius;
@@ -847,7 +847,7 @@ impl eframe::App for App {
                             self.camera.set_preset(CameraPreset::Right);
                         }
                         if ui.small_button("Fit").on_hover_text("Frame Fit (Double-click)").clicked() {
-                            let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world);
+                            let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
                             self.camera.target = target;
                             self.camera.radius = radius;
                             self.camera.ortho_height = radius;
