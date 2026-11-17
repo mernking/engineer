@@ -1,0 +1,95 @@
+# Engineer — Milestones
+
+Spike-first approach selected (Approach 1). Throwaway learning artifact; real
+workspace/shared-core architecture follows once the spike validates the pipeline.
+
+## M0 — Environment & Research (Phase 0) — DONE
+- Hardware/OS inspected: Linux x86_64 (Ubuntu), Rust 1.99, clang 18, gcc, cmake, git.
+- Stack validated: eframe 0.33 + wgpu 27 + roxmltree 0.20 + glam 0.29 compile and run.
+- ADRs to write: physics engine (defer Rapier to Phase 6), URDF parser (urdf-rs vs roxmltree), compiler integration.
+
+## M1 — Spike: load URDF + 3D view + joint control (Phase 1+2) — DONE
+- Single crate `engineer-spike` (monolithic, throwaway).
+- URDF parser (links, joints, visuals: box/cylinder/sphere).
+- Forward kinematics for revolute/prismatic joints.
+- wgpu render-to-texture viewport displayed in egui, orbit camera (drag).
+- Joint sliders drive joint_values and re-render.
+- Sample `robot.urdf` (2-DOF arm) included.
+
+Acceptance: app launches, loads robot.urdf, displays robot, sliders move joints. (Verified: builds + runs.)
+
+## M2 — Convert spike to thin workspace (Phase 1 proper) — DONE
+- Workspace with crates: engineer-core, engineer-renderer, engineer-ui, apps/engineer-desktop.
+- engineer-core: data model, URDF parsing, FK, Project save/load (JSON), AppearanceConfig, ThemeTokens.
+- engineer-renderer: wgpu pipeline + mesh gen (box/cylinder/sphere).
+- engineer-ui: theme application from tokens.
+- engineer-desktop: eframe app with viewport, joints, appearance panel (mode + accent hex), project save/load.
+- Verified: builds and runs.
+
+## M3 — Robotics foundation (Phase 2 proper) — DONE
+- URDF import via urdf-rs (meshes, inertials).
+- Link/joint inspection, validation indicators (non-color).
+- Multi-object world, viewport selection with accent outline.
+
+## M4 — C++ programming (Phase 3) — DONE
+- C++ SDK, compiler manager, code editor, execution isolation.
+
+## M5 — C programming (Phase 4) — DONE
+- C API + compiler.
+
+## M6 — CLI + MCP (Phase 5) — DONE
+- Shared core, headless sim, MCP tools, permission controls.
+
+## M7 — Physics & sensors (Phase 6) — DONE
+- Rapier integration, collision/contact, sensor framework.
+
+## M8 — Engineering expansion (Phase 7) — FUTURE
+
+## M9 — Usability perfection (in progress)
+- `cargo run -p engineer-desktop` works.
+- Top bar replaced with File/Edit/View menu bar.
+- Open URDF/Project and Save Project As use native file dialogs (rfd).
+- New Project resets workspace.
+
+## M10 — Testing & viewport correctness (done)
+- Unit tests: engineer-core (10) — URDF parsing, FK correctness, project round-trip, validation, tokens, AABB.
+- Unit tests: engineer-renderer (5) — mesh gen for box/sphere/cylinder.
+- Fixed: Open URDF now clears world before loading (no duplicate robots).
+- Fixed: camera auto frame-fits to loaded model on startup + via File menu.
+- Fixed: viewport re-registers native texture each frame + floor grid reference.
+
+## M11 — STL mesh loading & UI restructuring (done)
+- Removed default robot.urdf auto-load; models load only via File -> Open URDF.
+- URDF parser now supports <mesh geometry> (STL): resolves relative mesh paths and package:// URIs.
+- STL loader (ASCII + binary detection) with per-triangle normals in engineer-renderer.
+- UI restructured: File/Edit/View menu bar; appearance + UI settings under Edit menu.
+- Left panel tabs: Files + Placeholder. Right panel tabs: slides (joint sliders) + code (editor).
+- Bottom panel: Build/Log terminal (sizable). Central panel: 3D viewport.
+- All tests pass: 10 core + 6 renderer = 16 tests.
+
+## M12 — 3D Viewport Restoration & Full Interactivity (TDD) (done)
+- Identified and resolved why 3D viewport was empty and non-functional:
+  * Inverted face triangle winding on boxes (top +Y, right +X, front -Z) and spheres causing backface culling to discard geometry. Fixed to rigorous CCW outward winding.
+  * Added top and bottom caps to cylinders with outward normals.
+  * Disabled backface culling (`cull_mode: None`) in wgpu pipeline so imported CAD STLs and thin geometry never vanish.
+  * Corrected shader lighting with ambient base (0.35) and two-sided directional illumination.
+  * Added modular `camera` system in `engineer-renderer` supporting orbit, pan (middle-click, right-click, or Shift+left-click), zoom (mouse wheel & touchpad), camera presets (Isometric, Top, Front, Right), and Orthographic / Perspective projections.
+  * Added `scene` system with high-contrast engineering floor grid and 3D RGB coordinate axes.
+  * Fixed egui CentralPanel allocation with `ui.allocate_exact_size` and High-DPI physical pixel scaling.
+  * Added bundled sample 3-DOF robot model (`examples/robots/sample_arm.urdf`) auto-loaded on startup and via menu / in-viewport overlay.
+  * Added floating in-viewport toolbar for instant view switching (Iso/Top/Front/Right/Fit/Persp/Ortho/Grid/Axes).
+  * Comprehensive TDD test suite: 39 tests total (12 core + 23 renderer + 4 desktop), including headless WGPU offscreen rendering with pixel readback validation.
+
+## M13 — URDF Model Mesh Resolution & Clean Project Startup (done)
+- Fixed URDF mesh path resolution in `engineer-core`:
+  * Resolved bug where `.parent()` was invoked twice, pointing to the grandparent directory instead of the URDF file's directory.
+  * Added support for `package://<pkg>/<path>` resolving relative to URDF dir, parent directory, and package roots.
+  * Added `file://` URI scheme stripping and case-insensitive file matching for Linux filesystems.
+  * Added `<mesh scale="x y z"/>` parsing to `Geom::Mesh` and scaled mesh geometry in `engineer-renderer`.
+  * Added Wavefront `.obj` mesh loader in addition to binary and ASCII STL loaders.
+  * Added `<collision>` geometry fallback for links lacking explicit `<visual>` tags.
+  * Added mesh diagnostic reporting when loading URDF models.
+- Clean project startup:
+  * Application starts with a clean, empty project (0 robots, 0 objects) as requested.
+  * Removed intrusive centered viewport modal dialog, providing an unobstructed CAD viewport with floor grid, axes, and toolbar.
+  * "Load Sample Robot" remains available on demand under the File menu.

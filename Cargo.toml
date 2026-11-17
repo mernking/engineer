@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/engineer-core",
+    "crates/engineer-renderer",
+    "crates/engineer-ui",
+    "apps/engineer-desktop",
+    "apps/engineer-cli",
+    "apps/engineer-mcp",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+egui = "0.33"
+wgpu = "27"
+roxmltree = "0.20"
+glam = "0.29"
+bytemuck = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+egui-wgpu = "0.33"
+clap = { version = "4", features = ["derive"] }
+log = "0.4"
+env_logger = "0.11"
+engineer-core = { path = "crates/engineer-core" }
+engineer-renderer = { path = "crates/engineer-renderer" }
+engineer-ui = { path = "crates/engineer-ui" }

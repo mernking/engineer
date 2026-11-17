@@ -1,0 +1,17 @@
+[package]
+name = "engineer-desktop"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engineer-core = { workspace = true }
+engineer-renderer = { workspace = true }
+engineer-ui = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+glam = { workspace = true }
+env_logger = { workspace = true }
+rfd = { workspace = true }
+egui-wgpu = { workspace = true }

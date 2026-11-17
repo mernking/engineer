@@ -1,0 +1,10 @@
+[package]
+name = "engineer-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+roxmltree = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
