@@ -67,16 +67,18 @@ pub fn gen_grid(extent: f32, spacing: f32) -> (Vec<Vertex>, Vec<u32>) {
     let x_axis_color = [0.80, 0.25, 0.25, 1.0]; // Red for X
     let y_axis_color = [0.25, 0.80, 0.30, 1.0]; // Green for Y
 
-    // Solid base plate under the grid in dark CAD tone
+    // Solid base plate under the grid in dark CAD tone.
+    // The slab sits below the Z = 0 ground plane (surface exactly at Z = 0) so
+    // imported models resting on the plane are not clipped by it.
     let (base_verts, base_indices) = gen_mesh(&Geom::Box {
-        size: [extent * 1.5, extent * 1.5, 0.002],
+        size: [extent * 1.5, extent * 1.5, 0.12],
     });
     push_mesh(
         &mut vertices,
         &mut indices,
         &base_verts,
         &base_indices,
-        Mat4::from_translation(Vec3::new(0.0, 0.0, -0.002)),
+        Mat4::from_translation(Vec3::new(0.0, 0.0, -0.06)),
         [0.08, 0.09, 0.10, 1.0],
     );
 
@@ -101,7 +103,9 @@ pub fn gen_grid(extent: f32, spacing: f32) -> (Vec<Vertex>, Vec<u32>) {
         let tf_y = Mat4::from_scale_rotation_translation(
             Vec3::new(line_width, extent, 1.0),
             glam::Quat::IDENTITY,
-            Vec3::new(coord, 0.0, 0.0),
+            // Grid lines sit just above the Z = 0 floor surface so they do not
+            // clip into models resting on the plane.
+            Vec3::new(coord, 0.0, 0.002),
         );
         push_mesh(&mut vertices, &mut indices, &seg_box, &seg_idx, tf_y, color_y);
 
@@ -117,7 +121,7 @@ pub fn gen_grid(extent: f32, spacing: f32) -> (Vec<Vertex>, Vec<u32>) {
         let tf_x = Mat4::from_scale_rotation_translation(
             Vec3::new(extent, line_width, 1.0),
             glam::Quat::IDENTITY,
-            Vec3::new(0.0, coord, 0.0),
+            Vec3::new(0.0, coord, 0.002),
         );
         push_mesh(&mut vertices, &mut indices, &seg_box, &seg_idx, tf_x, color_x);
     }
@@ -236,10 +240,22 @@ mod tests {
         let (verts, idx) = gen_grid(10.0, 1.0);
         assert!(!verts.is_empty(), "Grid should generate vertices");
         assert!(!idx.is_empty(), "Grid should generate indices");
-        // Grid vertices should be at Z ~ 0 in Z-up system!
+        // Grid lines lie on the Z = 0 ground plane; the floor slab sits below it.
+        let mut surface_verts = 0usize;
         for v in &verts {
-            assert!(v.pos[2].abs() < 0.05, "Grid must lie in XY plane (Z ~ 0)");
+            assert!(
+                v.pos[2] <= 0.05,
+                "Nothing should sit above the ground plane (z={})",
+                v.pos[2]
+            );
+            if v.pos[2].abs() < 0.02 {
+                surface_verts += 1;
+            }
         }
+        assert!(
+            surface_verts > 0,
+            "Grid lines must lie on the Z = 0 plane"
+        );
     }
 
     #[test]

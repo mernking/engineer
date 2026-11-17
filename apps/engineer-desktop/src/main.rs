@@ -1,10 +1,11 @@
 use eframe::egui;
-use engineer_core::{parse_urdf_file, Project, ThemeTokens, World, tokens_for};
+use engineer_core::{fk, parse_urdf_file, Project, ThemeTokens, World, tokens_for, Geom};
 use engineer_renderer::{
     build_scene, create_renderer, make_buffer, make_index_buffer, Camera, CameraPreset,
     ProjectionMode, Renderer as SceneRenderer, SceneOptions, Uniforms, Vertex,
 };
 use engineer_ui::apply_theme;
+use glam::{Mat4, Vec3};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -211,7 +212,6 @@ struct App {
     language: String,
     left_tab: LeftTab,
     right_tab: RightTab,
-    bottom_panel_collapsed: bool,
     model_scale_input: String,
 }
 
@@ -277,7 +277,6 @@ int main() {
             language: "cpp".into(),
             left_tab: LeftTab::Files,
             right_tab: RightTab::Slides,
-            bottom_panel_collapsed: false,
             model_scale_input: format!("{}", SceneOptions::default().model_scale),
         }
     }
@@ -408,6 +407,80 @@ fn handle_cmd(st: &mut SharedState, cmd: &str) -> String {
         "TIME" => st.world.time.to_string(),
         _ => "ERR".into(),
     }
+}
+
+/// Ray / axis-aligned box intersection (slab method). Returns distance to hit, or None.
+fn ray_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut t_min: f32 = 0.0;
+    let mut t_max: f32 = f32::INFINITY;
+    for axis in 0..3 {
+        let d = dir[axis];
+        let o = origin[axis];
+        let lo = min[axis];
+        let hi = max[axis];
+        if d.abs() < 1e-9 {
+            if o < lo || o > hi {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t1 = (lo - o) * inv;
+            let mut t2 = (hi - o) * inv;
+            if inv < 0.0 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            t_min = t_min.max(t1);
+            t_max = t_max.min(t2);
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    Some(t_min.max(0.0))
+}
+
+/// Local axis-aligned bounding box of a piece of geometry, centered at its origin.
+fn geom_aabb(geom: &Geom) -> (Vec3, Vec3) {
+    match geom {
+        Geom::Box { size } => {
+            let h = Vec3::from(*size) * 0.5;
+            (Vec3::ZERO - h, Vec3::ZERO + h)
+        }
+        Geom::Sphere { radius } => {
+            let r = Vec3::splat(*radius);
+            (Vec3::ZERO - r, Vec3::ZERO + r)
+        }
+        Geom::Cylinder { radius, length } => {
+            let h = Vec3::new(*radius, *radius, *length * 0.5);
+            (Vec3::ZERO - h, Vec3::ZERO + h)
+        }
+        Geom::Mesh { scale, .. } => {
+            let h = Vec3::from(*scale).abs() * 0.5;
+            (Vec3::ZERO - h, Vec3::ZERO + h)
+        }
+    }
+}
+
+/// Transform a local AABB by a matrix, returning the world-space AABB.
+fn world_aabb(tf: Mat4, local_min: Vec3, local_max: Vec3) -> (Vec3, Vec3) {
+    let corners = [
+        [local_min.x, local_min.y, local_min.z],
+        [local_max.x, local_min.y, local_min.z],
+        [local_min.x, local_max.y, local_min.z],
+        [local_max.x, local_max.y, local_min.z],
+        [local_min.x, local_min.y, local_max.z],
+        [local_max.x, local_min.y, local_max.z],
+        [local_min.x, local_max.y, local_max.z],
+        [local_max.x, local_max.y, local_max.z],
+    ];
+    let mut wmin = Vec3::splat(f32::INFINITY);
+    let mut wmax = Vec3::splat(f32::NEG_INFINITY);
+    for c in corners {
+        let p = tf.transform_point3(Vec3::from(c));
+        wmin = wmin.min(p);
+        wmax = wmax.max(p);
+    }
+    (wmin, wmax)
 }
 
 impl eframe::App for App {
@@ -671,19 +744,66 @@ impl eframe::App for App {
             }
         });
 
-        // Bottom panel: build/run output (collapsible)
+        // Bottom panel: build/run output. Always visible and resizable; it never
+        // auto-shrinks and the log area fills the panel height.
         egui::TopBottomPanel::bottom("prog")
             .resizable(true)
-            .min_height(100.0)
+            .min_height(140.0)
+            .default_height(200.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let collapse_label = if self.bottom_panel_collapsed {
-                        "▾ Build / Log"
-                    } else {
-                        "▸ Build / Log"
-                    };
-                    if ui.button(collapse_label).clicked() {
-                        self.bottom_panel_collapsed = !self.bottom_panel_collapsed;
+                    ui.heading("Build / Log");
+                    ui.separator();
+                    ui.label("Lang:");
+                    ui.selectable_value(&mut self.language, "cpp".into(), "C++");
+                    ui.selectable_value(&mut self.language, "c".into(), "C");
+                    ui.separator();
+                    if ui.button("Build").clicked() {
+                        let (source, compiler, std_flag, include) =
+                            if self.language == "c" {
+                                ("/tmp/eng_main.c", "clang", "-std=c11", "sdk/c")
+                            } else {
+                                ("/tmp/eng_main.cpp", "clang++", "-std=c++17", "sdk/cpp")
+                            };
+                        let _ = std::fs::write(source, &self.code);
+                        let output = std::process::Command::new(compiler)
+                            .args([std_flag, "-I", include, source, "-o", "/tmp/eng_prog"])
+                            .current_dir(
+                                std::env::current_dir()
+                                    .unwrap_or(std::path::PathBuf::from(".")),
+                            )
+                            .output();
+                        match output {
+                            Ok(output) => {
+                                self.build_output =
+                                    String::from_utf8_lossy(&output.stdout).to_string();
+                                self.build_output += &String::from_utf8_lossy(&output.stderr);
+                                if output.status.success() {
+                                    self.build_output += "\nBuild OK";
+                                } else {
+                                    self.build_output += "\nBuild FAILED";
+                                }
+                            }
+                            Err(error) => {
+                                self.build_output = format!("Failed to run {}: {}", compiler, error)
+                            }
+                        }
+                    }
+                    if ui.button("Run").clicked() {
+                        let port = std::fs::read_to_string("/tmp/engineer.port")
+                            .unwrap_or_default();
+                        let mut command = std::process::Command::new("/tmp/eng_prog");
+                        command.env("ENGINEER_PORT", port.trim());
+                        match command.output() {
+                            Ok(output) => {
+                                self.build_output =
+                                    String::from_utf8_lossy(&output.stdout).to_string();
+                                self.build_output += &String::from_utf8_lossy(&output.stderr);
+                            }
+                            Err(error) => {
+                                self.build_output = format!("Run failed: {}", error)
+                            }
+                        }
                     }
                     ui.separator();
                     ui.label("Model scale:");
@@ -705,72 +825,20 @@ impl eframe::App for App {
                         }
                     }
                 });
-                if !self.bottom_panel_collapsed {
-                    ui.collapsing("Build / Log", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.heading("C++ Programming");
-                            ui.label("Lang:");
-                            ui.selectable_value(&mut self.language, "cpp".into(), "C++");
-                            ui.selectable_value(&mut self.language, "c".into(), "C");
-                            if ui.button("Build").clicked() {
-                                let (source, compiler, std_flag, include) =
-                                    if self.language == "c" {
-                                        ("/tmp/eng_main.c", "clang", "-std=c11", "sdk/c")
-                                    } else {
-                                        ("/tmp/eng_main.cpp", "clang++", "-std=c++17", "sdk/cpp")
-                                    };
-                                let _ = std::fs::write(source, &self.code);
-                                let output = std::process::Command::new(compiler)
-                                    .args([std_flag, "-I", include, source, "-o", "/tmp/eng_prog"])
-                                    .current_dir(
-                                        std::env::current_dir()
-                                            .unwrap_or(std::path::PathBuf::from(".")),
-                                    )
-                                    .output();
-                                match output {
-                                    Ok(output) => {
-                                        self.build_output =
-                                            String::from_utf8_lossy(&output.stdout).to_string();
-                                        self.build_output +=
-                                            &String::from_utf8_lossy(&output.stderr);
-                                        if output.status.success() {
-                                            self.build_output += "\nBuild OK";
-                                        } else {
-                                            self.build_output += "\nBuild FAILED";
-                                        }
-                                    }
-                                    Err(error) => {
-                                        self.build_output =
-                                            format!("Failed to run {}: {}", compiler, error)
-                                    }
-                                }
-                            }
-                            if ui.button("Run").clicked() {
-                                let port = std::fs::read_to_string("/tmp/engineer.port")
-                                    .unwrap_or_default();
-                                let mut command =
-                                    std::process::Command::new("/tmp/eng_prog");
-                                command.env("ENGINEER_PORT", port.trim());
-                                match command.output() {
-                                    Ok(output) => {
-                                        self.build_output =
-                                            String::from_utf8_lossy(&output.stdout).to_string();
-                                        self.build_output +=
-                                            &String::from_utf8_lossy(&output.stderr);
-                                    }
-                                    Err(error) => {
-                                        self.build_output = format!("Run failed: {}", error)
-                                    }
-                                }
-                            }
-                        });
-                        egui::ScrollArea::vertical()
-                            .max_height(150.0)
-                            .show(ui, |ui| {
-                                ui.label(&self.build_output);
-                            });
+                ui.separator();
+                let log_height = ui.available_height().max(60.0) - 24.0;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .max_height(log_height)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.build_output)
+                                .code_editor()
+                                .desired_rows(6)
+                                .desired_width(f32::INFINITY)
+                                .interactive(false),
+                        );
                     });
-                }
             });
 
         // Central panel: 3D viewport
@@ -825,6 +893,55 @@ impl eframe::App for App {
                 self.camera.target = target;
                 self.camera.radius = radius;
                 self.camera.ortho_height = radius;
+            }
+
+            // Single left-click to select an object in the 3D viewport
+            if response.clicked() {
+                if let Some(pointer_pos) = response.interact_pointer_pos() {
+                    let pick_aspect = width as f32 / height.max(1) as f32;
+                    let nx = (pointer_pos.x - rect.min.x) / rect.width().max(1.0) * 2.0 - 1.0;
+                    let ny = 1.0 - (pointer_pos.y - rect.min.y) / rect.height().max(1.0) * 2.0;
+                    let (ray_origin, ray_dir) = self.camera.screen_to_ray(nx, ny, pick_aspect);
+                    let st = self.shared.lock().expect("shared state lock");
+                    let mut best_t = f32::INFINITY;
+                    let mut best_name: Option<String> = None;
+                    let scale = self.scene_options.model_scale.max(1e-4);
+                    let scale_mat = Mat4::from_scale(Vec3::splat(scale));
+                    for robot in &st.world.robots {
+                        let transforms = fk(robot);
+                        for link in &robot.links {
+                            let base_tf = transforms.get(&link.name).copied().unwrap_or(Mat4::IDENTITY);
+                            for visual in &link.visuals {
+                                let origin = Mat4::from_rotation_translation(visual.origin_r_quat(), visual.origin_t_vec());
+                                let full_tf = scale_mat * (base_tf * origin);
+                                let (lmin, lmax) = geom_aabb(&visual.geom);
+                                let (wmin, wmax) = world_aabb(full_tf, lmin, lmax);
+                                if let Some(t) = ray_aabb(ray_origin, ray_dir, wmin, wmax) {
+                                    if t < best_t {
+                                        best_t = t;
+                                        best_name = Some(link.name.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for object in &st.world.objects {
+                        let h = Vec3::splat(0.15 * scale);
+                        let p = Vec3::from(object.position) * scale;
+                        let full_tf = Mat4::from_translation(p);
+                        let (wmin, wmax) = world_aabb(full_tf, -h, h);
+                        if let Some(t) = ray_aabb(ray_origin, ray_dir, wmin, wmax) {
+                            if t < best_t {
+                                best_t = t;
+                                best_name = Some(object.id.clone());
+                            }
+                        }
+                    }
+                    drop(st);
+                    if let Some(name) = best_name {
+                        self.selected = Some(name);
+                    }
+                }
             }
 
             // Sync options with theme and selection
