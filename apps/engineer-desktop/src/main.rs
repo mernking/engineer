@@ -211,6 +211,8 @@ struct App {
     language: String,
     left_tab: LeftTab,
     right_tab: RightTab,
+    bottom_panel_collapsed: bool,
+    model_scale_input: String,
 }
 
 impl App {
@@ -275,6 +277,8 @@ int main() {
             language: "cpp".into(),
             left_tab: LeftTab::Files,
             right_tab: RightTab::Slides,
+            bottom_panel_collapsed: false,
+            model_scale_input: format!("{}", SceneOptions::default().model_scale),
         }
     }
 
@@ -667,67 +671,106 @@ impl eframe::App for App {
             }
         });
 
-        // Bottom panel: build/run output
+        // Bottom panel: build/run output (collapsible)
         egui::TopBottomPanel::bottom("prog")
             .resizable(true)
             .min_height(100.0)
             .show(ctx, |ui| {
-                ui.collapsing("Build / Log", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.heading("C++ Programming");
-                        ui.label("Lang:");
-                        ui.selectable_value(&mut self.language, "cpp".into(), "C++");
-                        ui.selectable_value(&mut self.language, "c".into(), "C");
-                        if ui.button("Build").clicked() {
-                            let (source, compiler, std_flag, include) = if self.language == "c" {
-                                ("/tmp/eng_main.c", "clang", "-std=c11", "sdk/c")
-                            } else {
-                                ("/tmp/eng_main.cpp", "clang++", "-std=c++17", "sdk/cpp")
-                            };
-                            let _ = std::fs::write(source, &self.code);
-                            let output = std::process::Command::new(compiler)
-                                .args([std_flag, "-I", include, source, "-o", "/tmp/eng_prog"])
-                                .current_dir(std::env::current_dir().unwrap_or(std::path::PathBuf::from(".")))
-                                .output();
-                            match output {
-                                Ok(output) => {
-                                    self.build_output =
-                                        String::from_utf8_lossy(&output.stdout).to_string();
-                                    self.build_output += &String::from_utf8_lossy(&output.stderr);
-                                    if output.status.success() {
-                                        self.build_output += "\nBuild OK";
+                ui.horizontal(|ui| {
+                    let collapse_label = if self.bottom_panel_collapsed {
+                        "▾ Build / Log"
+                    } else {
+                        "▸ Build / Log"
+                    };
+                    if ui.button(collapse_label).clicked() {
+                        self.bottom_panel_collapsed = !self.bottom_panel_collapsed;
+                    }
+                    ui.separator();
+                    ui.label("Model scale:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.model_scale_input)
+                                .desired_width(50.0),
+                        )
+                        .lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        if let Ok(s) = self.model_scale_input.parse::<f32>() {
+                            self.scene_options.model_scale = s.max(1e-4);
+                        }
+                    }
+                    if ui.button("Apply").clicked() {
+                        if let Ok(s) = self.model_scale_input.parse::<f32>() {
+                            self.scene_options.model_scale = s.max(1e-4);
+                        }
+                    }
+                });
+                if !self.bottom_panel_collapsed {
+                    ui.collapsing("Build / Log", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.heading("C++ Programming");
+                            ui.label("Lang:");
+                            ui.selectable_value(&mut self.language, "cpp".into(), "C++");
+                            ui.selectable_value(&mut self.language, "c".into(), "C");
+                            if ui.button("Build").clicked() {
+                                let (source, compiler, std_flag, include) =
+                                    if self.language == "c" {
+                                        ("/tmp/eng_main.c", "clang", "-std=c11", "sdk/c")
                                     } else {
-                                        self.build_output += "\nBuild FAILED";
+                                        ("/tmp/eng_main.cpp", "clang++", "-std=c++17", "sdk/cpp")
+                                    };
+                                let _ = std::fs::write(source, &self.code);
+                                let output = std::process::Command::new(compiler)
+                                    .args([std_flag, "-I", include, source, "-o", "/tmp/eng_prog"])
+                                    .current_dir(
+                                        std::env::current_dir()
+                                            .unwrap_or(std::path::PathBuf::from(".")),
+                                    )
+                                    .output();
+                                match output {
+                                    Ok(output) => {
+                                        self.build_output =
+                                            String::from_utf8_lossy(&output.stdout).to_string();
+                                        self.build_output +=
+                                            &String::from_utf8_lossy(&output.stderr);
+                                        if output.status.success() {
+                                            self.build_output += "\nBuild OK";
+                                        } else {
+                                            self.build_output += "\nBuild FAILED";
+                                        }
+                                    }
+                                    Err(error) => {
+                                        self.build_output =
+                                            format!("Failed to run {}: {}", compiler, error)
                                     }
                                 }
-                                Err(error) => {
-                                    self.build_output = format!("Failed to run {}: {}", compiler, error)
+                            }
+                            if ui.button("Run").clicked() {
+                                let port = std::fs::read_to_string("/tmp/engineer.port")
+                                    .unwrap_or_default();
+                                let mut command =
+                                    std::process::Command::new("/tmp/eng_prog");
+                                command.env("ENGINEER_PORT", port.trim());
+                                match command.output() {
+                                    Ok(output) => {
+                                        self.build_output =
+                                            String::from_utf8_lossy(&output.stdout).to_string();
+                                        self.build_output +=
+                                            &String::from_utf8_lossy(&output.stderr);
+                                    }
+                                    Err(error) => {
+                                        self.build_output = format!("Run failed: {}", error)
+                                    }
                                 }
                             }
-                        }
-                        if ui.button("Run").clicked() {
-                            let port = std::fs::read_to_string("/tmp/engineer.port")
-                                .unwrap_or_default();
-                            let mut command = std::process::Command::new("/tmp/eng_prog");
-                            command.env("ENGINEER_PORT", port.trim());
-                            match command.output() {
-                                Ok(output) => {
-                                    self.build_output =
-                                        String::from_utf8_lossy(&output.stdout).to_string();
-                                    self.build_output += &String::from_utf8_lossy(&output.stderr);
-                                }
-                                Err(error) => {
-                                    self.build_output = format!("Run failed: {}", error)
-                                }
-                            }
-                        }
-                    });
-                    egui::ScrollArea::vertical()
-                        .max_height(150.0)
-                        .show(ui, |ui| {
-                            ui.label(&self.build_output);
                         });
-                });
+                        egui::ScrollArea::vertical()
+                            .max_height(150.0)
+                            .show(ui, |ui| {
+                                ui.label(&self.build_output);
+                            });
+                    });
+                }
             });
 
         // Central panel: 3D viewport
@@ -826,45 +869,50 @@ impl eframe::App for App {
                 egui::Color32::WHITE,
             );
 
-            // In-viewport floating toolbar
+            // In-viewport pill toolbar (SolidCraft style)
             let toolbar_rect = egui::Rect::from_min_size(
                 rect.min + egui::vec2(10.0, 10.0),
-                egui::vec2(340.0, 32.0),
+                egui::vec2(360.0, 34.0),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(toolbar_rect), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Iso").on_hover_text("Isometric View").clicked() {
-                            self.camera.set_preset(CameraPreset::Isometric);
-                        }
-                        if ui.small_button("Top").on_hover_text("Top View").clicked() {
-                            self.camera.set_preset(CameraPreset::Top);
-                        }
-                        if ui.small_button("Front").on_hover_text("Front View").clicked() {
-                            self.camera.set_preset(CameraPreset::Front);
-                        }
-                        if ui.small_button("Right").on_hover_text("Right View").clicked() {
-                            self.camera.set_preset(CameraPreset::Right);
-                        }
-                        if ui.small_button("Fit").on_hover_text("Frame Fit (Double-click)").clicked() {
-                            let (target, radius) = Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
-                            self.camera.target = target;
-                            self.camera.radius = radius;
-                            self.camera.ortho_height = radius;
-                        }
-                        ui.separator();
-                        let is_ortho = self.camera.projection == ProjectionMode::Orthographic;
-                        if ui.selectable_label(!is_ortho, "Persp").clicked() {
-                            self.camera.projection = ProjectionMode::Perspective;
-                        }
-                        if ui.selectable_label(is_ortho, "Ortho").clicked() {
-                            self.camera.projection = ProjectionMode::Orthographic;
-                        }
-                        ui.separator();
-                        ui.checkbox(&mut self.scene_options.show_grid, "Grid");
-                        ui.checkbox(&mut self.scene_options.show_axes, "Axes");
+                egui::Frame::popup(ui.style())
+                    .corner_radius(egui::CornerRadius::same(255))
+                    .fill(egui::Color32::from_black_alpha(120))
+                    .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(60)))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Iso").on_hover_text("Isometric View").clicked() {
+                                self.camera.set_preset(CameraPreset::Isometric);
+                            }
+                            if ui.small_button("Top").on_hover_text("Top View").clicked() {
+                                self.camera.set_preset(CameraPreset::Top);
+                            }
+                            if ui.small_button("Front").on_hover_text("Front View").clicked() {
+                                self.camera.set_preset(CameraPreset::Front);
+                            }
+                            if ui.small_button("Right").on_hover_text("Right View").clicked() {
+                                self.camera.set_preset(CameraPreset::Right);
+                            }
+                            if ui.small_button("Fit").on_hover_text("Frame Fit (Double-click)").clicked() {
+                                let (target, radius) =
+                                    Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
+                                self.camera.target = target;
+                                self.camera.radius = radius;
+                                self.camera.ortho_height = radius;
+                            }
+                            ui.separator();
+                            let is_ortho = self.camera.projection == ProjectionMode::Orthographic;
+                            if ui.selectable_label(!is_ortho, "Persp").clicked() {
+                                self.camera.projection = ProjectionMode::Perspective;
+                            }
+                            if ui.selectable_label(is_ortho, "Ortho").clicked() {
+                                self.camera.projection = ProjectionMode::Orthographic;
+                            }
+                            ui.separator();
+                            ui.checkbox(&mut self.scene_options.show_grid, "Grid");
+                            ui.checkbox(&mut self.scene_options.show_axes, "Axes");
+                        });
                     });
-                });
             });
         });
 
