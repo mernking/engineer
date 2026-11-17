@@ -1,7 +1,7 @@
 use eframe::egui;
 use engineer_core::{fk, parse_urdf_file, Project, ThemeTokens, World, tokens_for, Geom};
 use engineer_renderer::{
-    build_scene, create_renderer, make_buffer, make_index_buffer, Camera, CameraPreset,
+    build_axes, build_scene, create_renderer, make_buffer, make_index_buffer, Camera, CameraPreset,
     ProjectionMode, Renderer as SceneRenderer, SceneOptions, Uniforms, Vertex,
 };
 use engineer_ui::apply_theme;
@@ -14,27 +14,19 @@ use std::thread;
 #[derive(Clone)]
 struct SharedState {
     world: World,
-    active_robot: usize,
 }
 
 impl SharedState {
     fn new() -> Self {
         Self {
             world: World::new(),
-            active_robot: 0,
         }
     }
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum LeftTab {
-    Files,
-    Placeholder,
-}
-
-#[derive(PartialEq, Clone, Copy)]
 enum RightTab {
-    Slides,
+    Joints,
     Code,
 }
 
@@ -108,11 +100,12 @@ impl ViewportResources {
     }
 
     fn render(
-        &mut self,
+        &self,
         vertices: &[Vertex],
         indices: &[u32],
         uniforms: &Uniforms,
         clear_color: wgpu::Color,
+        pipeline: &wgpu::RenderPipeline,
     ) {
         self.queue
             .write_buffer(&self.scene.uniform_buf, 0, bytemuck::bytes_of(uniforms));
@@ -147,7 +140,7 @@ impl ViewportResources {
                 ..Default::default()
             });
 
-            pass.set_pipeline(&self.scene.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, Some(&self.scene.uniform_bind), &[]);
             if let (Some(vertex_buffer), Some(index_buffer)) = (&vertex_buffer, &index_buffer) {
                 pass.set_vertex_buffer(0, vertex_buffer.slice(..));
@@ -204,13 +197,20 @@ struct App {
     tokens: ThemeTokens,
     mode_input: String,
     accent_input: String,
-    selected: Option<String>,
+    // Selection
+    selected_instance: Option<String>,
+    selected_link: Option<String>,
+    // Code editor target: instance whose controller source is being edited.
+    controller_target: Option<String>,
     code: String,
     build_output: String,
     language: String,
-    left_tab: LeftTab,
     right_tab: RightTab,
     model_scale_input: String,
+    // Gizmo drag state
+    gizmo_dragging: bool,
+    gizmo_start_pos: Vec3,
+    gizmo_start_screen: egui::Vec2,
 }
 
 impl App {
@@ -269,82 +269,133 @@ int main() {
             tokens,
             mode_input: "dark".into(),
             accent_input: "#3B82F6".into(),
-            selected: None,
+            selected_instance: None,
+            selected_link: None,
+            controller_target: None,
             code,
             build_output: String::new(),
             language: "cpp".into(),
-            left_tab: LeftTab::Files,
             right_tab: RightTab::Code,
             model_scale_input: format!("{}", SceneOptions::default().model_scale),
+            gizmo_dragging: false,
+            gizmo_start_pos: Vec3::ZERO,
+            gizmo_start_screen: egui::Vec2::ZERO,
         }
     }
 
-    fn open_urdf_dialog(&mut self) {
+    fn world_lock(&self) -> std::sync::MutexGuard<'_, SharedState> {
+        self.shared.lock().expect("shared state lock")
+    }
+
+    fn instance_index(&self, world: &SharedState, name: &str) -> Option<usize> {
+        world
+            .world
+            .robot_instances
+            .iter()
+            .position(|i| i.name == name)
+    }
+
+    fn open_urdf_replace(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("URDF", &["urdf", "xacro"])
             .pick_file()
         {
-            match parse_urdf_file(path.to_str().unwrap_or("")) {
-                Ok(mut robot) => {
-                    robot.rebuild_indices();
-                    let name = robot.name.clone();
-                    let link_count = robot.links.len();
-                    let joint_count = robot.joints.len();
+            self.load_urdf_file(&path, true);
+        }
+    }
 
-                    let mut missing_meshes = Vec::new();
-                    for link in &robot.links {
-                        for vis in &link.visuals {
-                            if let engineer_core::Geom::Mesh { filename, .. } = &vis.geom {
-                                if !std::path::Path::new(filename).exists() {
-                                    missing_meshes.push(filename.clone());
-                                }
+    fn import_urdf_append(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("URDF", &["urdf", "xacro"])
+            .pick_file()
+        {
+            self.load_urdf_file(&path, false);
+        }
+    }
+
+    fn load_urdf_file(&mut self, path: &std::path::Path, replace: bool) {
+        match parse_urdf_file(path.to_str().unwrap_or("")) {
+            Ok(mut robot) => {
+                robot.rebuild_indices();
+                let name = robot.name.clone();
+                let link_count = robot.links.len();
+                let joint_count = robot.joints.len();
+
+                let mut missing_meshes = Vec::new();
+                for link in &robot.links {
+                    for vis in &link.visuals {
+                        if let engineer_core::Geom::Mesh { filename, .. } = &vis.geom {
+                            if !std::path::Path::new(filename).exists() {
+                                missing_meshes.push(filename.clone());
                             }
                         }
                     }
-
-                    let mut st = self.shared.lock().expect("shared state lock");
-                    st.world.robots.clear();
-                    st.world.objects.clear();
-                    st.world.add_robot(robot);
-                    st.active_robot = 0;
-                    drop(st);
-
-                    let (target, radius) =
-                        Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
-                    self.camera.target = target;
-                    self.camera.radius = radius;
-                    self.camera.ortho_height = radius;
-
-                    if missing_meshes.is_empty() {
-                        self.status = format!(
-                            "Loaded {} ({} links, {} joints) from {}",
-                            name,
-                            link_count,
-                            joint_count,
-                            path.display()
-                        );
-                    } else {
-                        self.status = format!(
-                            "Loaded {} ({} links, {} joints) - Warning: {} mesh(es) not found",
-                            name,
-                            link_count,
-                            joint_count,
-                            missing_meshes.len()
-                        );
-                    }
                 }
-                Err(error) => {
-                    self.status = format!("Parse error loading {}: {}", path.display(), error);
+
+                let mut st = self.world_lock();
+                if replace {
+                    st.world.robot_instances.clear();
+                    st.world.active_instance_index = 0;
+                }
+                st.world.import_robot(robot);
+                // Frame fit to the newly added (last) instance.
+                let inst_idx = st.world.robot_instances.len() - 1;
+                st.world.active_instance_index = inst_idx;
+                drop(st);
+
+                if replace {
+                    self.selected_instance = None;
+                    self.selected_link = None;
+                    self.controller_target = None;
+                }
+
+                let (target, radius) =
+                    Camera::frame_fit(&self.world_lock().world, self.scene_options.model_scale);
+                self.camera.target = target;
+                self.camera.radius = radius;
+                self.camera.ortho_height = radius;
+
+                if missing_meshes.is_empty() {
+                    self.status = format!(
+                        "{} {} ({} links, {} joints) from {}",
+                        if replace { "Loaded" } else { "Imported" },
+                        name,
+                        link_count,
+                        joint_count,
+                        path.display()
+                    );
+                } else {
+                    self.status = format!(
+                        "{} {} ({} links, {} joints) - Warning: {} mesh(es) not found",
+                        if replace { "Loaded" } else { "Imported" },
+                        name,
+                        link_count,
+                        joint_count,
+                        missing_meshes.len()
+                    );
                 }
             }
-        } else {
-            self.status = "No file selected".into();
+            Err(error) => {
+                self.status = format!("Parse error loading {}: {}", path.display(), error);
+            }
         }
+    }
+
+    fn controller_lang(&self) -> String {
+        if let Some(ref name) = self.controller_target {
+            if let Ok(st) = self.shared.try_lock() {
+                if let Some(idx) = self.instance_index(&st, name) {
+                    return st.world.robot_instances[idx].controller_lang.clone();
+                }
+            }
+        }
+        self.language.clone()
     }
 
     /// Compile the editor source with the selected language/SDK.
     fn build_program(&mut self) {
-        let (source, compiler, std_flag, include) = if self.language == "c" {
+        let lang = self.controller_lang();
+        let (source, compiler, std_flag, include) = if lang == "c" {
             ("/tmp/eng_main.c", "clang", "-std=c11", "sdk/c")
         } else {
             ("/tmp/eng_main.cpp", "clang++", "-std=c++17", "sdk/cpp")
@@ -390,6 +441,36 @@ int main() {
             }
         }
     }
+
+    /// Save the editor source as the controller file for the target instance.
+    fn save_controller(&mut self) {
+        let target = match self.controller_target.clone() {
+            Some(t) => t,
+            None => return,
+        };
+        let lang = self.controller_lang();
+        let ext = if lang == "c" { "c" } else { "cpp" };
+        let default_name = format!("controller_{}.{}", target, ext);
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Source", &[ext])
+            .save_file()
+            .or_else(|| Some(std::path::PathBuf::from(&default_name)))
+        {
+            if let Ok(mut st) = self.shared.try_lock() {
+                if let Some(idx) = self.instance_index(&st, &target) {
+                    let inst = &mut st.world.robot_instances[idx];
+                    inst.controller_path = Some(path.to_string_lossy().to_string());
+                    inst.controller_lang = lang.to_string();
+                    inst.controller_code = self.code.clone();
+                }
+            }
+            if let Err(e) = std::fs::write(&path, &self.code) {
+                self.status = format!("Failed to save controller: {}", e);
+            } else {
+                self.status = format!("Controller saved to {}", path.display());
+            }
+        }
+    }
 }
 
 fn handle_cmd(st: &mut SharedState, cmd: &str) -> String {
@@ -397,20 +478,23 @@ fn handle_cmd(st: &mut SharedState, cmd: &str) -> String {
     if parts.is_empty() {
         return "ERR".into();
     }
+    let world = &mut st.world;
+    let idx = world.active_instance_index;
     match parts[0] {
         "JOINTS" => {
-            if st.world.robots.is_empty() {
-                "0".into()
-            } else {
-                st.world.robots[st.active_robot].joints.len().to_string()
-            }
+            let inst = match world.robot_instances.get(idx) {
+                Some(i) => i,
+                None => return "0".into(),
+            };
+            inst.robot.joints.len().to_string()
         }
         "GETPOS" => {
-            if st.world.robots.is_empty() {
-                return "0".into();
-            }
+            let inst = match world.robot_instances.get(idx) {
+                Some(i) => i,
+                None => return "0".into(),
+            };
             let i: usize = parts.get(1).and_then(|x| x.parse().ok()).unwrap_or(0);
-            let r = &st.world.robots[st.active_robot];
+            let r = &inst.robot;
             if i < r.joint_values.len() {
                 r.joint_values[i].to_string()
             } else {
@@ -418,18 +502,19 @@ fn handle_cmd(st: &mut SharedState, cmd: &str) -> String {
             }
         }
         "SETPOS" => {
-            if st.world.robots.is_empty() {
-                return "ERR".into();
-            }
+            let inst = match world.robot_instances.get_mut(idx) {
+                Some(i) => i,
+                None => return "ERR".into(),
+            };
             let i: usize = parts.get(1).and_then(|x| x.parse().ok()).unwrap_or(0);
             let v: f32 = parts.get(2).and_then(|x| x.parse().ok()).unwrap_or(0.0);
-            let r = &mut st.world.robots[st.active_robot];
+            let r = &mut inst.robot;
             if i < r.joint_values.len() {
                 r.joint_values[i] = v;
             }
             "OK".into()
         }
-        "TIME" => st.world.time.to_string(),
+        "TIME" => world.time.to_string(),
         _ => "ERR".into(),
     }
 }
@@ -520,7 +605,11 @@ impl eframe::App for App {
                     ui.menu_button("File", |ui| {
                         if ui.button("Open URDF...").clicked() {
                             ui.close();
-                            self.open_urdf_dialog();
+                            self.open_urdf_replace();
+                        }
+                        if ui.button("Import URDF...").clicked() {
+                            ui.close();
+                            self.import_urdf_append();
                         }
                         if ui.button("Open Project...").clicked() {
                             ui.close();
@@ -567,10 +656,11 @@ impl eframe::App for App {
                         }
                         if ui.button("New Project").clicked() {
                             ui.close();
-                            self.project = Project::new("untitled");
                             self.shared = Arc::new(std::sync::Mutex::new(SharedState::new()));
                             self.camera = Camera::default();
-                            self.selected = None;
+                            self.selected_instance = None;
+                            self.selected_link = None;
+                            self.controller_target = None;
                             self.status = "New project".into();
                         }
                         ui.separator();
@@ -609,7 +699,7 @@ impl eframe::App for App {
                         if ui.button("Reset / Frame Fit").clicked() {
                             ui.close();
                             let (target, radius) =
-                                Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
+                                Camera::frame_fit(&self.world_lock().world, self.scene_options.model_scale);
                             self.camera.target = target;
                             self.camera.radius = radius;
                             self.camera.ortho_height = radius;
@@ -635,100 +725,116 @@ impl eframe::App for App {
                 ui.label(&self.status);
             });
 
-        // Left panel: scene explorer (docked)
+        // Left panel: scene explorer (docked, resizable width)
         egui::SidePanel::left("scene_explorer")
             .resizable(true)
-            .default_width(260.0)
-            .min_width(160.0)
+            .default_width(280.0)
+            .min_width(180.0)
+            .max_width(520.0)
             .show(ctx, |ui| {
                 ui.heading("Scene Explorer");
-                let (robots, objects) = {
-                    let st = self.shared.lock().expect("shared state lock");
-                    let robots: Vec<(String, Vec<String>, Vec<String>)> = st
-                        .world
-                        .robots
+                let instances: Vec<(String, Vec<String>, Vec<String>)> = {
+                    let st = self.world_lock();
+                    st.world
+                        .robot_instances
                         .iter()
-                        .map(|robot| {
+                        .map(|inst| {
                             (
-                                robot.name.clone(),
-                                robot
-                                    .links
-                                    .iter()
-                                    .map(|link| link.name.clone())
-                                    .collect(),
-                                robot
+                                inst.name.clone(),
+                                inst.robot.links.iter().map(|l| l.name.clone()).collect(),
+                                inst.robot
                                     .joints
                                     .iter()
-                                    .map(|joint| {
-                                        format!("{} ({})", joint.name, joint.joint_type)
-                                    })
+                                    .map(|j| format!("{} [{}]", j.name, j.joint_type))
                                     .collect(),
                             )
                         })
-                        .collect();
-                    let objects: Vec<(String, String)> = st
-                        .world
-                        .objects
-                        .iter()
-                        .map(|object| (object.kind.clone(), object.id.clone()))
-                        .collect();
-                    (robots, objects)
+                        .collect()
                 };
 
-                if robots.is_empty() && objects.is_empty() {
-                    ui.label("No objects in world.");
-                    ui.label("Use File -> Open URDF to load a robot model.");
+                if instances.is_empty() {
+                    ui.label("No robots in world.");
+                    ui.label("Use File -> Open URDF or Import URDF to add models.");
                 }
 
-                for (name, links, joints) in robots {
-                    ui.collapsing(format!("Robot: {}", name), |ui| {
+                for (name, links, joints) in instances {
+                    let inst_selected = self.selected_instance.as_deref() == Some(name.as_str());
+                    let header = if inst_selected {
+                        format!("🤖 Robot: {}  ●", name)
+                    } else {
+                        format!("🤖 Robot: {}", name)
+                    };
+                    ui.collapsing(header, |ui| {
+                        // Robot-level menu: add / edit controller.
+                        ui.menu_button("⚙", |ui| {
+                                if ui.button("Open Controller…").clicked() {
+                                    ui.close();
+                                    self.controller_target = Some(name.clone());
+                                let lang = {
+                                    let st = self.world_lock();
+                                    if let Some(idx) = self.instance_index(&st, &name) {
+                                        st.world.robot_instances[idx].controller_lang.clone()
+                                    } else {
+                                        "cpp".into()
+                                    }
+                                };
+                                self.language = lang;
+                                if let Ok(st) = self.shared.try_lock() {
+                                    if let Some(idx) = self.instance_index(&st, &name) {
+                                        self.code = st.world.robot_instances[idx].controller_code.clone();
+                                    }
+                                }
+                                self.status = format!("Editing controller for {}", name);
+                            }
+                            if ui.button("Select").clicked() {
+                                ui.close();
+                                self.selected_instance = Some(name.clone());
+                                self.selected_link = None;
+                                self.status = format!("Selected robot {}", name);
+                            }
+                        });
+
                         for link in links {
+                            let link_selected = self.selected_link.as_deref() == Some(link.as_str());
                             if ui
                                 .selectable_label(
-                                    self.selected.as_deref() == Some(link.as_str()),
-                                    link.as_str(),
+                                    link_selected,
+                                    format!("  🔗 {}", link),
                                 )
                                 .clicked()
                             {
-                                self.selected = Some(link.clone());
+                                self.selected_instance = Some(name.clone());
+                                self.selected_link = Some(link.clone());
+                                self.status = format!("Selected link {}/{}", name, link);
                             }
                         }
                         for joint in joints {
                             if ui
                                 .selectable_label(
-                                    self.selected.as_deref() == Some(joint.as_str()),
-                                    joint.as_str(),
+                                    self.selected_link.as_deref() == Some(joint.as_str()),
+                                    format!("  ⚙️ {}", joint),
                                 )
                                 .clicked()
                             {
-                                self.selected = Some(joint.clone());
+                                self.selected_instance = Some(name.clone());
+                                self.selected_link = Some(joint.clone());
+                                self.status = format!("Selected {}", joint);
                             }
                         }
                     });
-                }
-                for (kind, id) in objects {
-                    if ui
-                        .selectable_label(
-                            self.selected.as_deref() == Some(id.as_str()),
-                            format!("{}: {}", kind, id),
-                        )
-                        .clicked()
-                    {
-                        self.selected = Some(id.clone());
-                    }
                 }
             });
 
         // Right panel: joint sliders + code editor (docked)
         egui::SidePanel::right("right_panel")
             .resizable(true)
-            .default_width(340.0)
-            .min_width(200.0)
+            .default_width(360.0)
+            .min_width(220.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(self.right_tab == RightTab::Slides, "Joints").clicked()
+                    if ui.selectable_label(self.right_tab == RightTab::Joints, "Joints").clicked()
                     {
-                        self.right_tab = RightTab::Slides;
+                        self.right_tab = RightTab::Joints;
                     }
                     if ui.selectable_label(self.right_tab == RightTab::Code, "Code").clicked() {
                         self.right_tab = RightTab::Code;
@@ -736,31 +842,90 @@ impl eframe::App for App {
                 });
                 ui.separator();
                 match self.right_tab {
-                    RightTab::Slides => {
+                    RightTab::Joints => {
                         ui.heading("Joint Controls");
-                        let mut st = self.shared.lock().expect("shared state lock");
-                        if st.world.robots.is_empty() {
-                            ui.label("No robot loaded.");
-                            drop(st);
-                        } else {
-                            let active = st.active_robot;
-                            let robot = &mut st.world.robots[active];
-                            for index in 0..robot.joints.len() {
-                                ui.label(robot.joints[index].name.clone());
-                                let joint = robot.joints[index].clone();
-                                let mut value = robot.joint_values[index];
-                                if ui
-                                    .add(egui::Slider::new(&mut value, joint.lower..=joint.upper))
-                                    .changed()
-                                {
-                                    robot.joint_values[index] = value;
+                        // Snapshot joint state under one lock, then release it
+                        // before mutating values via sliders.
+                        let (name, controller_path, joint_values, limits): (
+                            String,
+                            Option<String>,
+                            Vec<f32>,
+                            Vec<std::ops::RangeInclusive<f32>>,
+                        ) = {
+                            let st = self.world_lock();
+                            let inst = match st
+                                .world
+                                .robot_instances
+                                .get(st.world.active_instance_index)
+                            {
+                                Some(i) => i,
+                                None => {
+                                    ui.label("No robot loaded.");
+                                    return;
+                                }
+                            };
+                            (
+                                inst.name.clone(),
+                                inst.controller_path.clone(),
+                                inst.robot.joint_values.clone(),
+                                inst.robot
+                                    .joints
+                                    .iter()
+                                    .map(|j| j.lower..=j.upper)
+                                    .collect(),
+                            )
+                        };
+                        ui.label(format!("Robot: {}", name));
+                        if let Some(ref cp) = controller_path {
+                            ui.label(format!("Controller: {}", cp));
+                        }
+                        let mut changed = false;
+                        let mut new_values = joint_values.clone();
+                        for index in 0..joint_values.len() {
+                            ui.label(format!("Joint {}", index));
+                            let mut value = new_values[index];
+                            if ui
+                                .add(egui::Slider::new(&mut value, limits[index].clone()))
+                                .changed()
+                            {
+                                new_values[index] = value;
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            if let Ok(mut st) = self.shared.try_lock() {
+                                let idx = st.world.active_instance_index;
+                                if let Some(ins) = st.world.robot_instances.get_mut(idx) {
+                                    ins.robot.joint_values = new_values;
                                 }
                             }
                         }
                     }
                     RightTab::Code => {
-                        ui.heading("Code Editor");
+                        let target_name = self
+                            .controller_target
+                            .clone()
+                            .or(self.selected_instance.clone());
+                        ui.heading(if let Some(ref t) = target_name {
+                            format!("Code Editor — {}", t)
+                        } else {
+                            "Code Editor".into()
+                        });
+                        ui.separator();
                         ui.horizontal(|ui| {
+                            if let Some(ref t) = target_name {
+                                if ui.button("Save Controller").clicked() {
+                                    self.controller_target = Some(t.clone());
+                                    self.save_controller();
+                                }
+                                if ui.button("New Controller").clicked() {
+                                    self.controller_target = Some(t.clone());
+                                    self.code = default_controller_code(&self.controller_lang());
+                                    self.language = self.controller_lang().to_string();
+                                    self.status = format!("New controller for {}", t);
+                                }
+                            }
+                            ui.separator();
                             if ui.button("Build").clicked() {
                                 self.build_program();
                             }
@@ -769,20 +934,40 @@ impl eframe::App for App {
                             }
                             ui.separator();
                             ui.label("Lang:");
-                            ui.selectable_value(&mut self.language, "cpp".into(), "C++");
-                            ui.selectable_value(&mut self.language, "c".into(), "C");
+                            if ui.selectable_value(&mut self.language, "cpp".into(), "C++").clicked() {
+                                if let Some(ref t) = target_name {
+                                    if let Ok(mut st) = self.shared.try_lock() {
+                                        if let Some(idx) = self.instance_index(&st, t) {
+                                            st.world.robot_instances[idx].controller_lang = "cpp".into();
+                                        }
+                                    }
+                                }
+                            }
+                            if ui.selectable_value(&mut self.language, "c".into(), "C").clicked() {
+                                if let Some(ref t) = target_name {
+                                    if let Ok(mut st) = self.shared.try_lock() {
+                                        if let Some(idx) = self.instance_index(&st, t) {
+                                            st.world.robot_instances[idx].controller_lang = "c".into();
+                                        }
+                                    }
+                                }
+                            }
                         });
                         ui.separator();
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut self.code)
-                                        .code_editor()
-                                        .desired_rows(24)
-                                        .desired_width(f32::INFINITY),
-                                );
-                            });
+                        if target_name.is_none() {
+                            ui.label("Select a robot to edit its controller code.");
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.code)
+                                            .code_editor()
+                                            .desired_rows(24)
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                });
+                        }
                     }
                 }
             });
@@ -841,6 +1026,45 @@ impl eframe::App for App {
                 return;
             };
 
+            // --- Gizmo translation drag (Alt + left drag on selected instance) ---
+            let alt_drag = ui.input(|i| i.modifiers.alt && i.pointer.button_down(egui::PointerButton::Primary));
+            if let Some(ref inst_name) = self.selected_instance {
+                if alt_drag && !self.gizmo_dragging {
+                    self.gizmo_dragging = true;
+                    if let Ok(st) = self.shared.try_lock() {
+                        if let Some(idx) = self.instance_index(&st, inst_name) {
+                            self.gizmo_start_pos =
+                                Vec3::from(st.world.robot_instances[idx].position);
+                        }
+                    }
+                    self.gizmo_start_screen = response
+                        .interact_pointer_pos()
+                        .unwrap_or_default()
+                        .to_vec2();
+                }
+                if self.gizmo_dragging && !alt_drag {
+                    self.gizmo_dragging = false;
+                }
+                if self.gizmo_dragging {
+                    let cur = response
+                        .interact_pointer_pos()
+                        .unwrap_or_default()
+                        .to_vec2();
+                    let delta = cur - self.gizmo_start_screen;
+                    // Translate along world X/Y on the ground plane from screen delta.
+                    let scale = self.scene_options.model_scale.max(1e-4);
+                    let speed = 0.001 * scale;
+                    if let Ok(mut st) = self.shared.try_lock() {
+                        if let Some(idx) = self.instance_index(&st, inst_name) {
+                            let pos = &mut st.world.robot_instances[idx].position;
+                            pos[0] = self.gizmo_start_pos.x + delta.x * speed;
+                            pos[1] = self.gizmo_start_pos.y - delta.y * speed;
+                        }
+                    }
+                    self.gizmo_start_screen = cur;
+                }
+            }
+
             // Viewport navigation controls
             let is_shift_down = ui.input(|i| i.modifiers.shift);
             let is_right_drag = response.dragged_by(egui::PointerButton::Secondary);
@@ -851,7 +1075,7 @@ impl eframe::App for App {
             if is_middle_drag || is_right_drag || (is_left_drag && is_shift_down) {
                 let delta = response.drag_delta();
                 self.camera.pan(delta.x, delta.y);
-            } else if is_left_drag {
+            } else if is_left_drag && !self.gizmo_dragging {
                 // Orbit with Left drag
                 let delta = response.drag_delta();
                 self.camera.orbit(-delta.x * 0.008, delta.y * 0.008);
@@ -877,7 +1101,7 @@ impl eframe::App for App {
             // Double click to Frame Fit
             if response.double_clicked() {
                 let (target, radius) =
-                    Camera::frame_fit(&self.shared.lock().expect("lock").world, self.scene_options.model_scale);
+                    Camera::frame_fit(&self.world_lock().world, self.scene_options.model_scale);
                 self.camera.target = target;
                 self.camera.radius = radius;
                 self.camera.ortho_height = radius;
@@ -889,16 +1113,17 @@ impl eframe::App for App {
                     let pick_aspect = width as f32 / height.max(1) as f32;
                     let nx = (pointer_pos.x - rect.min.x) / rect.width().max(1.0) * 2.0 - 1.0;
                     let ny = 1.0 - (pointer_pos.y - rect.min.y) / rect.height().max(1.0) * 2.0;
-                    let (ray_origin, ray_dir) =
-                        self.camera.screen_to_ray(nx, ny, pick_aspect);
-                    let st = self.shared.lock().expect("shared state lock");
+                    let (ray_origin, ray_dir) = self.camera.screen_to_ray(nx, ny, pick_aspect);
+                    let st = self.world_lock();
                     let mut best_t = f32::INFINITY;
-                    let mut best_name: Option<String> = None;
+                    let mut best_instance: Option<String> = None;
+                    let mut best_link: Option<String> = None;
                     let scale = self.scene_options.model_scale.max(1e-4);
                     let scale_mat = Mat4::from_scale(Vec3::splat(scale));
-                    for robot in &st.world.robots {
-                        let transforms = fk(robot);
-                        for link in &robot.links {
+                    for inst in &st.world.robot_instances {
+                        let transforms = fk(&inst.robot);
+                        let offset = Mat4::from_translation(Vec3::from(inst.position));
+                        for link in &inst.robot.links {
                             let base_tf = transforms
                                 .get(&link.name)
                                 .copied()
@@ -908,45 +1133,55 @@ impl eframe::App for App {
                                     visual.origin_r_quat(),
                                     visual.origin_t_vec(),
                                 );
-                                let full_tf = scale_mat * (base_tf * origin);
+                                let full_tf = scale_mat * (offset * base_tf * origin);
                                 let (lmin, lmax) = geom_aabb(&visual.geom);
                                 let (wmin, wmax) = world_aabb(full_tf, lmin, lmax);
                                 if let Some(t) = ray_aabb(ray_origin, ray_dir, wmin, wmax) {
                                     if t < best_t {
                                         best_t = t;
-                                        best_name = Some(link.name.clone());
+                                        best_instance = Some(inst.name.clone());
+                                        best_link = Some(link.name.clone());
                                     }
                                 }
                             }
                         }
                     }
-                    for object in &st.world.objects {
-                        let h = Vec3::splat(0.15 * scale);
-                        let p = Vec3::from(object.position) * scale;
-                        let full_tf = Mat4::from_translation(p);
-                        let (wmin, wmax) = world_aabb(full_tf, -h, h);
-                        if let Some(t) = ray_aabb(ray_origin, ray_dir, wmin, wmax) {
-                            if t < best_t {
-                                best_t = t;
-                                best_name = Some(object.id.clone());
-                            }
-                        }
-                    }
                     drop(st);
-                    if let Some(name) = best_name {
-                        self.selected = Some(name);
+                    if let (Some(inst), Some(link)) = (best_instance, best_link) {
+                        self.selected_instance = Some(inst.clone());
+                        self.selected_link = Some(link.clone());
+                        self.controller_target = None;
+                        self.status = format!("Selected {}/{}", inst, link);
                     }
                 }
             }
 
             // Sync options with theme and selection
             self.scene_options.accent_color = self.tokens.accent;
-            self.scene_options.selected_link = self.selected.clone();
+            self.scene_options.selected_link = self.selected_link.clone();
+            self.scene_options.selected_instance = self.selected_instance.clone();
 
-            let (vertices, indices) = build_scene(
-                &self.shared.lock().expect("shared state lock").world,
-                &self.scene_options,
-            );
+            let st = self.world_lock();
+            let (vertices, indices) = build_scene(&st.world, &self.scene_options);
+            let (axis_verts, axis_idx) = build_axes(&self.scene_options);
+            drop(st);
+
+            // Re-parent the axis gizmo to the selected instance origin so it sits
+            // on the robot being positioned (CPU-side vertex offset).
+            let gizmo_origin: Vec3 = self.selected_instance.as_ref().and_then(|name| {
+                self.shared.lock().ok().and_then(|st| {
+                    self.instance_index(&st, name).and_then(|idx| {
+                        st.world.robot_instances.get(idx).map(|i| Vec3::from(i.position))
+                    })
+                })
+            }).unwrap_or(Vec3::ZERO);
+            let axis_verts_drawn: Vec<Vertex> = axis_verts.iter().map(|v| {
+                let mut v = v.clone();
+                v.pos[0] += gizmo_origin.x;
+                v.pos[1] += gizmo_origin.y;
+                v.pos[2] += gizmo_origin.z;
+                v
+            }).collect();
 
             if self.viewport_resources.is_none() {
                 self.viewport_resources = Some(ViewportResources::new(
@@ -974,7 +1209,29 @@ impl eframe::App for App {
                 a: 1.0,
             };
 
-            resources.render(&vertices, &indices, &uniforms, clear_color);
+            // Draw the main scene with the standard depth-write pipeline.
+            resources.render(
+                &vertices,
+                &indices,
+                &uniforms,
+                clear_color,
+                &resources.scene.pipeline,
+            );
+            // Draw the axis gizmo with depth-writes disabled so it stays on top,
+            // re-parented to the selected instance origin.
+            let axis_uniforms = Uniforms {
+                view_proj: self.camera.view_proj(aspect).to_cols_array_2d(),
+                light_dir: [0.5, 1.0, 0.3],
+                _pad: 0.0,
+            };
+            resources.render(
+                &axis_verts_drawn,
+                &axis_idx,
+                &axis_uniforms,
+                clear_color,
+                &resources.scene.axes_pipeline,
+            );
+
             let texture_id =
                 resources.register(&render_state.renderer, resized);
 
@@ -1015,7 +1272,7 @@ impl eframe::App for App {
                             if ui.small_button("Fit").on_hover_text("Frame Fit (Double-click)").clicked()
                             {
                                 let (target, radius) = Camera::frame_fit(
-                                    &self.shared.lock().expect("lock").world,
+                                    &self.world_lock().world,
                                     self.scene_options.model_scale,
                                 );
                                 self.camera.target = target;
@@ -1040,6 +1297,47 @@ impl eframe::App for App {
         });
 
         ctx.request_repaint();
+    }
+}
+
+fn default_controller_code(lang: &str) -> String {
+    if lang == "c" {
+        r#"#include "engineer.hpp"
+#include <stdio.h>
+
+int main(void) {
+    engineer_connect();
+    int n = engineer_joint_count();
+    printf("joints: %d\n", n);
+    for (int i = 0; i < n; i++) {
+        printf("joint %d = %f\n", i, engineer_joint_pos(i));
+    }
+    if (n > 0) {
+        engineer_set_joint_pos(0, 1.0);
+        printf("set joint 0 -> 1.0\n");
+    }
+    return 0;
+}
+"#
+        .to_string()
+    } else {
+        r#"#include "engineer.hpp"
+#include <iostream>
+
+int main() {
+    engineer::connect();
+    std::cout << "joints: " << engineer::joint_count() << std::endl;
+    for (int i = 0; i < engineer::joint_count(); i++) {
+        std::cout << "joint " << i << " = " << engineer::joint_pos(i) << std::endl;
+    }
+    if (engineer::joint_count() > 0) {
+        engineer::set_joint_pos(0, 1.0);
+        std::cout << "set joint 0 -> 1.0" << std::endl;
+    }
+    return 0;
+}
+"#
+        .to_string()
     }
 }
 
@@ -1103,7 +1401,7 @@ mod tests {
     #[test]
     fn test_clean_project_state() {
         let st = SharedState::new();
-        assert!(st.world.robots.is_empty(), "Initial state must have no robots");
+        assert!(st.world.robot_instances.is_empty(), "Initial state must have no robots");
         assert!(st.world.objects.is_empty(), "Initial state must have no objects");
         assert_eq!(st.world.time, 0.0);
     }

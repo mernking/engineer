@@ -9,6 +9,7 @@ pub struct SceneOptions {
     pub show_axes: bool,
     pub accent_color: [f32; 4],
     pub selected_link: Option<String>,
+    pub selected_instance: Option<String>,
     pub hidden_links: HashSet<String>,
     pub grid_extent: f32,
     pub grid_spacing: f32,
@@ -22,6 +23,7 @@ impl Default for SceneOptions {
             show_axes: true,
             accent_color: [0.23, 0.51, 0.96, 1.0], // #3B82F6 default accent
             selected_link: None,
+            selected_instance: None,
             hidden_links: HashSet::new(),
             grid_extent: 10.0,
             grid_spacing: 0.5,
@@ -130,33 +132,50 @@ pub fn gen_grid(extent: f32, spacing: f32) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 /// Generate 3D orientation axis indicators with Z pointing UP!
+/// Professional CAD-style gizmo: thin shafts with cone arrowheads, rendered
+/// thin so it never overwhelms the model. Caller should draw this with depth
+/// writes disabled so it always sits on top of the geometry.
 /// Red = +X, Green = +Y, Blue = +Z (vertical!)
 pub fn gen_axes(length: f32, radius: f32) -> (Vec<Vertex>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 
-    let (cyl_verts, cyl_idx) = gen_mesh(&Geom::Cylinder {
-        radius,
-        length,
+    let (cyl_verts, cyl_idx) = gen_mesh(&Geom::Cylinder { radius, length });
+    // Cone arrowhead: shorter than shaft, flared at the tip.
+    let (cone_verts, cone_idx) = gen_mesh(&Geom::Cylinder {
+        radius: radius * 2.6,
+        length: length * 0.28,
     });
 
     // X axis (Red) pointing along +X
     let rot_x = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-    let tf_x = Mat4::from_rotation_translation(rot_x, Vec3::new(length * 0.5, 0.0, 0.0));
-    push_mesh(&mut vertices, &mut indices, &cyl_verts, &cyl_idx, tf_x, [0.9, 0.2, 0.2, 1.0]);
+    let shaft_x = Mat4::from_rotation_translation(rot_x, Vec3::new(length * 0.5, 0.0, 0.0));
+    push_mesh(&mut vertices, &mut indices, &cyl_verts, &cyl_idx, shaft_x, [0.95, 0.25, 0.2, 1.0]);
+    let head_x = Mat4::from_rotation_translation(
+        rot_x,
+        Vec3::new(length * 0.86, 0.0, 0.0),
+    );
+    push_mesh(&mut vertices, &mut indices, &cone_verts, &cone_idx, head_x, [0.95, 0.25, 0.2, 1.0]);
 
     // Y axis (Green) pointing along +Y
     let rot_y = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-    let tf_y = Mat4::from_rotation_translation(rot_y, Vec3::new(0.0, length * 0.5, 0.0));
-    push_mesh(&mut vertices, &mut indices, &cyl_verts, &cyl_idx, tf_y, [0.2, 0.85, 0.2, 1.0]);
+    let shaft_y = Mat4::from_rotation_translation(rot_y, Vec3::new(0.0, length * 0.5, 0.0));
+    push_mesh(&mut vertices, &mut indices, &cyl_verts, &cyl_idx, shaft_y, [0.2, 0.9, 0.25, 1.0]);
+    let head_y = Mat4::from_rotation_translation(
+        rot_y,
+        Vec3::new(0.0, length * 0.86, 0.0),
+    );
+    push_mesh(&mut vertices, &mut indices, &cone_verts, &cone_idx, head_y, [0.2, 0.9, 0.25, 1.0]);
 
     // Z axis (Blue) pointing along +Z (vertical UP!)
-    let tf_z = Mat4::from_translation(Vec3::new(0.0, 0.0, length * 0.5));
-    push_mesh(&mut vertices, &mut indices, &cyl_verts, &cyl_idx, tf_z, [0.2, 0.45, 0.95, 1.0]);
+    let shaft_z = Mat4::from_translation(Vec3::new(0.0, 0.0, length * 0.5));
+    push_mesh(&mut vertices, &mut indices, &cyl_verts, &cyl_idx, shaft_z, [0.25, 0.5, 0.95, 1.0]);
+    let head_z = Mat4::from_translation(Vec3::new(0.0, 0.0, length * 0.86));
+    push_mesh(&mut vertices, &mut indices, &cone_verts, &cone_idx, head_z, [0.25, 0.5, 0.95, 1.0]);
 
-    // Origin sphere
-    let (sph_verts, sph_idx) = gen_mesh(&Geom::Sphere { radius: radius * 1.6 });
-    push_mesh(&mut vertices, &mut indices, &sph_verts, &sph_idx, Mat4::IDENTITY, [0.95, 0.95, 0.95, 1.0]);
+    // Small origin sphere
+    let (sph_verts, sph_idx) = gen_mesh(&Geom::Sphere { radius: radius * 1.4 });
+    push_mesh(&mut vertices, &mut indices, &sph_verts, &sph_idx, Mat4::IDENTITY, [0.9, 0.9, 0.92, 1.0]);
 
     (vertices, indices)
 }
@@ -172,19 +191,14 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
         indices.extend(grid_idx.iter().map(|i| base + i));
     }
 
-    if options.show_axes {
-        let (axes_verts, axes_idx) = gen_axes(1.0, 0.015);
-        let base = vertices.len() as u32;
-        vertices.extend(axes_verts);
-        indices.extend(axes_idx.iter().map(|i| base + i));
-    }
-
     let scale = options.model_scale.max(1e-4);
     let scale_mat = Mat4::from_scale(Vec3::splat(scale));
 
-    for robot in &world.robots {
-        let transforms = fk(robot);
-        for link in &robot.links {
+    for inst in &world.robot_instances {
+        let transforms = fk(&inst.robot);
+        let offset = Mat4::from_translation(Vec3::from(inst.position));
+        let is_selected_instance = options.selected_instance.as_deref() == Some(inst.name.as_str());
+        for link in &inst.robot.links {
             if options.hidden_links.contains(&link.name) {
                 continue; // Link is toggled hidden via eye icon in browser
             }
@@ -193,7 +207,9 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
 
             for visual in &link.visuals {
                 let (mesh_verts, mesh_idx) = gen_mesh(&visual.geom);
-                let color = if is_selected {
+                // Highlight either the selected link or any link of the selected instance.
+                let highlighted = is_selected || is_selected_instance;
+                let color = if highlighted {
                     options.accent_color
                 } else {
                     visual.color
@@ -202,7 +218,7 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
                     visual.origin_r_quat(),
                     visual.origin_t_vec(),
                 );
-                let full_tf = scale_mat * (base_tf * origin);
+                let full_tf = scale_mat * (offset * base_tf * origin);
                 push_mesh(
                     &mut vertices,
                     &mut indices,
@@ -227,6 +243,20 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
         push_mesh(&mut vertices, &mut indices, &obj_verts, &obj_idx, transform, color);
     }
 
+    (vertices, indices)
+}
+
+/// Build the axis gizmo vertices (Z up, red=X, green=Y, blue=Z). Render this
+/// with depth writes disabled so it always sits on top of the scene.
+pub fn build_axes(options: &SceneOptions) -> (Vec<Vertex>, Vec<u32>) {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    if options.show_axes {
+        let (axes_verts, axes_idx) = gen_axes(0.7, 0.006);
+        let base = vertices.len() as u32;
+        vertices.extend(axes_verts);
+        indices.extend(axes_idx.iter().map(|i| base + i));
+    }
     (vertices, indices)
 }
 

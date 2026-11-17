@@ -161,16 +161,17 @@ impl Camera {
         let scale = model_scale.max(1e-4);
         let scale_mat = Mat4::from_scale(Vec3::splat(scale));
 
-        for r in &world.robots {
-            let tf = fk(r);
-            for link in &r.links {
+        for inst in &world.robot_instances {
+            let tf = fk(&inst.robot);
+            let offset = Mat4::from_translation(Vec3::from(inst.position));
+            for link in &inst.robot.links {
                 let base = tf.get(&link.name).copied().unwrap_or(Mat4::IDENTITY);
                 for vis in &link.visuals {
                     let origin = Mat4::from_rotation_translation(
                         vis.origin_r_quat(),
                         vis.origin_t_vec(),
                     );
-                    let full_tf = scale_mat * (base * origin);
+                    let full_tf = scale_mat * (offset * base * origin);
                     let p = full_tf.transform_point3(Vec3::ZERO);
 
                     let half_size = match &vis.geom {

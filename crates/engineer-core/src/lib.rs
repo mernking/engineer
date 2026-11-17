@@ -361,12 +361,63 @@ fn hex_to_rgba(hex: &str) -> [f32;4] {
 pub struct WorldObject { pub id: String, pub kind: String, pub position: [f32;3],
     #[serde(default)] pub velocity: [f32;3] }
 
+/// A single imported robot placement in the world. Multiple instances can
+/// reference the same URDF but sit at different world offsets so they do not
+/// overlap, which is the basis for scene building with several imported models.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RobotInstance {
+    pub name: String,
+    pub robot: Robot,
+    #[serde(default)] pub position: [f32; 3],
+    #[serde(default)] pub controller_path: Option<String>,
+    #[serde(default = "default_controller_lang")] pub controller_lang: String,
+    #[serde(default)] pub controller_code: String,
+}
+
+fn default_controller_lang() -> String { "cpp".into() }
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub struct World { pub robots: Vec<Robot>, pub objects: Vec<WorldObject>, #[serde(default)] pub time: f32 }
+pub struct World { pub robot_instances: Vec<RobotInstance>, pub objects: Vec<WorldObject>, #[serde(default)] pub time: f32,
+    #[serde(default)] pub active_instance_index: usize }
 
 impl World {
     pub fn new() -> Self { Self::default() }
-    pub fn add_robot(&mut self, r: Robot) { self.robots.push(r); }
+
+    /// Append a robot as a new instance at the origin (used by "Open URDF").
+    pub fn add_robot(&mut self, r: Robot) {
+        let name = if self.robot_instances.iter().any(|i| i.name == r.name) {
+            format!("{} ({})", r.name, self.robot_instances.len() + 1)
+        } else { r.name.clone() };
+        self.robot_instances.push(RobotInstance { name, robot: r, position: [0.0, 0.0, 0.0], controller_path: None, controller_lang: "cpp".into(), controller_code: String::new() });
+    }
+
+    /// Import a robot as a new instance without clearing existing ones, offset
+    /// slightly along X so multiple imports do not start on top of each other.
+    pub fn import_robot(&mut self, mut r: Robot) {
+        let offset = (self.robot_instances.len() as f32) * 0.6;
+        r.name = if self.robot_instances.iter().any(|i| i.name == r.name) {
+            format!("{} ({})", r.name, self.robot_instances.len() + 1)
+        } else { r.name.clone() };
+        self.robot_instances.push(RobotInstance { name: r.name.clone(), robot: r, position: [offset, 0.0, 0.0], controller_path: None, controller_lang: "cpp".into(), controller_code: String::new() });
+    }
+
+    pub fn active_robot(&self) -> Option<&Robot> {
+        self.robot_instances.get(self.active_instance()).map(|i| &i.robot)
+    }
+    pub fn active_robot_mut(&mut self) -> Option<&mut Robot> {
+        let idx = self.active_instance();
+        self.robot_instances.get_mut(idx).map(|i| &mut i.robot)
+    }
+    pub fn active_instance(&self) -> usize {
+        if self.robot_instances.is_empty() { 0 } else { self.active_instance_index.min(self.robot_instances.len() - 1) }
+    }
+    pub fn instance_position(&self, index: usize) -> [f32; 3] {
+        self.robot_instances.get(index).map(|i| i.position).unwrap_or([0.0, 0.0, 0.0])
+    }
+    pub fn set_instance_position(&mut self, index: usize, pos: [f32; 3]) {
+        if let Some(i) = self.robot_instances.get_mut(index) { i.position = pos; }
+    }
+
     pub fn step(&mut self, dt: f32) {
         self.time += dt;
         // integrate free objects under gravity (simple)
@@ -376,8 +427,8 @@ impl World {
             if o.position[1] < 0.0 { o.position[1] = 0.0; o.velocity[1] = 0.0; }
         }
         // encoder sensors: read joint value
-        for r in &mut self.robots {
-            for s in &mut r.sensors {
+        for inst in &mut self.robot_instances {
+            for s in &mut inst.robot.sensors {
                 if s.kind == "encoder" {
                     // last_value set by caller context; placeholder
                 }
@@ -389,7 +440,8 @@ impl World {
     }
     pub fn validate(&self) -> Vec<String> {
         let mut msgs = Vec::new();
-        for r in &self.robots {
+        for inst in &self.robot_instances {
+            let r = &inst.robot;
             if r.joints.is_empty() { msgs.push(format!("Robot {} has no joints", r.name)); }
             for j in &r.joints {
                 if j.lower >= j.upper { msgs.push(format!("Joint {} has invalid limits", j.name)); }

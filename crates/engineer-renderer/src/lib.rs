@@ -5,7 +5,7 @@ pub mod camera;
 pub mod scene;
 
 pub use camera::{Camera, CameraPreset, ProjectionMode};
-pub use scene::{build_scene, gen_axes, gen_grid, push_mesh, SceneOptions};
+pub use scene::{build_axes, build_scene, gen_axes, gen_grid, push_mesh, SceneOptions};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -432,6 +432,9 @@ pub const SHADER: &str = include_str!("shader.wgsl");
 
 pub struct Renderer {
     pub pipeline: wgpu::RenderPipeline,
+    /// Depth-writes-disabled pipeline used to draw the axis gizmo on top of
+    /// the scene so it is never occluded by geometry.
+    pub axes_pipeline: wgpu::RenderPipeline,
     pub uniform_buf: wgpu::Buffer,
     pub uniform_bind: wgpu::BindGroup,
 }
@@ -529,8 +532,67 @@ pub fn create_renderer(device: &wgpu::Device, format: wgpu::TextureFormat) -> Re
         multiview: None,
         cache: None,
     });
+
+    // Axes gizmo pipeline: depth reads but never writes, always on top.
+    let axes_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("viewport_axes_pipeline"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[
+                    wgpu::VertexAttribute {
+                        offset: 0,
+                        shader_location: 0,
+                        format: wgpu::VertexFormat::Float32x3,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 12,
+                        shader_location: 1,
+                        format: wgpu::VertexFormat::Float32x3,
+                    },
+                    wgpu::VertexAttribute {
+                        offset: 24,
+                        shader_location: 2,
+                        format: wgpu::VertexFormat::Float32x4,
+                    },
+                ],
+            }],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview: None,
+        cache: None,
+    });
+
     Renderer {
         pipeline,
+        axes_pipeline,
         uniform_buf,
         uniform_bind,
     }
