@@ -15,16 +15,16 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
-pub fn gen_mesh(geom: &Geom, model_scale: f32) -> (Vec<Vertex>, Vec<u32>) {
+pub fn gen_mesh(geom: &Geom) -> (Vec<Vertex>, Vec<u32>) {
     match geom {
         Geom::Box { size } => gen_box(size[0], size[1], size[2]),
         Geom::Sphere { radius } => gen_sphere(*radius),
         Geom::Cylinder { radius, length } => gen_cylinder(*radius, *length),
-        Geom::Mesh { filename, scale } => load_mesh_scaled(filename, *scale, model_scale),
+        Geom::Mesh { filename, scale } => load_mesh_scaled(filename, *scale),
     }
 }
 
-pub fn load_mesh_scaled(path: &str, scale: [f32; 3], _model_scale: f32) -> (Vec<Vertex>, Vec<u32>) {
+pub fn load_mesh_scaled(path: &str, scale: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
     let lower = path.to_lowercase();
     let mesh = if lower.ends_with(".obj") {
         load_obj(path).or_else(|| load_stl(path))
@@ -32,17 +32,14 @@ pub fn load_mesh_scaled(path: &str, scale: [f32; 3], _model_scale: f32) -> (Vec<
         load_stl(path).or_else(|| load_obj(path))
     };
 
-    let (mut verts, idx, is_fallback) = match mesh {
-        Some(m) if !m.0.is_empty() => (m.0, m.1, false),
+    let (mut verts, idx) = match mesh {
+        Some(m) if !m.0.is_empty() => m,
         _ => {
-            // If mesh failed to load or file not found, generate a visible
-            // placeholder marker so the user can see where the link is rather
-            // than having a completely invisible model. Use a fixed 0.2m box:
-            // model_scale is applied once by build_scene's full_tf, so do NOT
-            // include model_scale here or the box gets double-scaled.
+            // No placeholder boxes: this is real software, so a missing mesh
+            // simply renders nothing. The caller (build_scene) reports the
+            // missing file in the status bar instead.
             eprintln!("Warning: Mesh file could not be loaded: {}", path);
-            let (v, i) = gen_box(0.2, 0.2, 0.2);
-            (v, i, true)
+            return (Vec::new(), Vec::new());
         }
     };
 
@@ -51,9 +48,8 @@ pub fn load_mesh_scaled(path: &str, scale: [f32; 3], _model_scale: f32) -> (Vec<
     let sz = scale[2];
     let is_identity = (sx - 1.0).abs() < 1e-6 && (sy - 1.0).abs() < 1e-6 && (sz - 1.0).abs() < 1e-6;
 
-    // Apply mesh scale to loaded-mesh vertices only. Fallback boxes are already
-    // sized by model_scale, so skip re-application.
-    if !is_identity && !is_fallback {
+    // Apply mesh scale to loaded-mesh vertices exactly once.
+    if !is_identity {
         for v in &mut verts {
             v.pos[0] *= sx;
             v.pos[1] *= sy;
@@ -623,7 +619,7 @@ mod tests {
 
     #[test]
     fn test_box_face_winding_outward() {
-        let (verts, idx) = gen_mesh(&Geom::Box { size: [1.0, 1.0, 1.0] }, 1.0);
+        let (verts, idx) = gen_mesh(&Geom::Box { size: [1.0, 1.0, 1.0] });
         for chunk in idx.chunks(3) {
             let v0 = glam::Vec3::from(verts[chunk[0] as usize].pos);
             let v1 = glam::Vec3::from(verts[chunk[1] as usize].pos);
@@ -640,7 +636,7 @@ mod tests {
 
     #[test]
     fn test_cylinder_has_end_caps() {
-        let (verts, idx) = gen_mesh(&Geom::Cylinder { radius: 1.0, length: 2.0 }, 1.0);
+        let (verts, idx) = gen_mesh(&Geom::Cylinder { radius: 1.0, length: 2.0 });
         // Top cap triangles must have normals pointing along +Z in Z-up system
         let has_top_cap = idx.chunks(3).any(|c| {
             let n = verts[c[0] as usize].norm;
@@ -657,7 +653,7 @@ mod tests {
 
     #[test]
     fn test_sphere_outward_winding() {
-        let (verts, idx) = gen_mesh(&Geom::Sphere { radius: 1.0 }, 1.0);
+        let (verts, idx) = gen_mesh(&Geom::Sphere { radius: 1.0 });
         let mut non_degenerate = 0;
         for chunk in idx.chunks(3) {
             let v0 = glam::Vec3::from(verts[chunk[0] as usize].pos);
@@ -679,7 +675,7 @@ mod tests {
 
     #[test]
     fn test_gen_box() {
-        let (verts, idx) = gen_mesh(&Geom::Box { size: [1.0, 2.0, 3.0] }, 1.0);
+        let (verts, idx) = gen_mesh(&Geom::Box { size: [1.0, 2.0, 3.0] });
         assert_eq!(verts.len(), 24);
         assert_eq!(idx.len(), 36);
         for v in &verts {
@@ -690,14 +686,14 @@ mod tests {
 
     #[test]
     fn test_gen_box_scale() {
-        let (verts, _) = gen_mesh(&Geom::Box { size: [2.0, 1.0, 1.0] }, 1.0);
+        let (verts, _) = gen_mesh(&Geom::Box { size: [2.0, 1.0, 1.0] });
         let max_x = verts.iter().map(|v| v.pos[0].abs()).fold(0.0f32, f32::max);
         assert!((max_x - 1.0).abs() < 1e-4);
     }
 
     #[test]
     fn test_gen_sphere() {
-        let (verts, idx) = gen_mesh(&Geom::Sphere { radius: 1.0 }, 1.0);
+        let (verts, idx) = gen_mesh(&Geom::Sphere { radius: 1.0 });
         assert!(!verts.is_empty());
         assert!(!idx.is_empty());
         for v in &verts {
@@ -708,7 +704,7 @@ mod tests {
 
     #[test]
     fn test_gen_cylinder() {
-        let (verts, idx) = gen_mesh(&Geom::Cylinder { radius: 1.0, length: 2.0 }, 1.0);
+        let (verts, idx) = gen_mesh(&Geom::Cylinder { radius: 1.0, length: 2.0 });
         assert!(!verts.is_empty());
         assert!(!idx.is_empty());
         let has_top = verts.iter().any(|v| (v.pos[1] - 1.0).abs() < 1e-4);
@@ -724,7 +720,7 @@ mod tests {
             Geom::Sphere { radius: 0.5 },
             Geom::Cylinder { radius: 0.5, length: 1.0 },
         ] {
-            let (verts, idx) = gen_mesh(&geom, 1.0);
+            let (verts, idx) = gen_mesh(&geom);
             assert!(!verts.is_empty());
             assert!(!idx.is_empty());
         }
@@ -747,7 +743,7 @@ mod tests {
         let stl = "solid cube\n  facet normal 0 0 1\n    outer loop\n      vertex 1 2 3\n      vertex 4 5 6\n      vertex 7 8 9\n    endloop\n  endfacet\nendsolid cube\n";
         let path = "/tmp/engineer_test_scale.stl";
         std::fs::write(path, stl).expect("write stl");
-        let (verts, idx) = load_mesh_scaled(path, [0.001, 0.001, 0.001], 1.0);
+        let (verts, idx) = load_mesh_scaled(path, [0.001, 0.001, 0.001]);
         assert_eq!(verts.len(), 3);
         assert_eq!(idx.len(), 3);
         assert!((verts[0].pos[0] - 0.001).abs() < 1e-6);

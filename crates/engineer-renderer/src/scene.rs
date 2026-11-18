@@ -74,7 +74,7 @@ pub fn gen_grid(extent: f32, spacing: f32) -> (Vec<Vertex>, Vec<u32>) {
     // imported models resting on the plane are not clipped by it.
     let (base_verts, base_indices) = gen_mesh(&Geom::Box {
         size: [extent * 1.5, extent * 1.5, 0.12],
-    }, 1.0);
+    });
     push_mesh(
         &mut vertices,
         &mut indices,
@@ -86,7 +86,7 @@ pub fn gen_grid(extent: f32, spacing: f32) -> (Vec<Vertex>, Vec<u32>) {
 
     let (seg_box, seg_idx) = gen_mesh(&Geom::Box {
         size: [1.0, 1.0, 0.002],
-    }, 1.0);
+    });
 
     for i in -(count / 2)..=(count / 2) {
         let coord = i as f32 * spacing;
@@ -140,12 +140,12 @@ pub fn gen_axes(length: f32, radius: f32) -> (Vec<Vertex>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 
-    let (cyl_verts, cyl_idx) = gen_mesh(&Geom::Cylinder { radius, length }, 1.0);
+    let (cyl_verts, cyl_idx) = gen_mesh(&Geom::Cylinder { radius, length });
     // Cone arrowhead: shorter than shaft, flared at the tip.
     let (cone_verts, cone_idx) = gen_mesh(&Geom::Cylinder {
         radius: radius * 2.6,
         length: length * 0.28,
-    }, 1.0);
+    });
 
     // X axis (Red) pointing along +X
     let rot_x = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
@@ -174,7 +174,7 @@ pub fn gen_axes(length: f32, radius: f32) -> (Vec<Vertex>, Vec<u32>) {
     push_mesh(&mut vertices, &mut indices, &cone_verts, &cone_idx, head_z, [0.25, 0.5, 0.95, 1.0]);
 
     // Small origin sphere
-    let (sph_verts, sph_idx) = gen_mesh(&Geom::Sphere { radius: radius * 1.4 }, 1.0);
+    let (sph_verts, sph_idx) = gen_mesh(&Geom::Sphere { radius: radius * 1.4 });
     push_mesh(&mut vertices, &mut indices, &sph_verts, &sph_idx, Mat4::IDENTITY, [0.9, 0.9, 0.92, 1.0]);
 
     (vertices, indices)
@@ -206,7 +206,7 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
             let is_selected = options.selected_link.as_deref() == Some(link.name.as_str());
 
             for visual in &link.visuals {
-                let (mesh_verts, mesh_idx) = gen_mesh(&visual.geom, scale);
+                let (mesh_verts, mesh_idx) = gen_mesh(&visual.geom);
                 // Highlight either the selected link or any link of the selected instance.
                 let highlighted = is_selected || is_selected_instance;
                 let color = if highlighted {
@@ -228,38 +228,11 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
                     color,
                 );
             }
-            // Links with no visuals (common in exported URDFs) still get a
-            // visible placeholder box so the robot structure is never empty.
-            // Fixed 0.2m box: model_scale is applied once by full_tf below,
-            // so do NOT size the box by model_scale or it gets double-scaled.
-            if link.visuals.is_empty() {
-                let (box_verts, box_idx) = gen_mesh(&Geom::Box { size: [0.2, 0.2, 0.2] }, 1.0);
-                let full_tf = scale_mat * (offset * base_tf);
-                push_mesh(
-                    &mut vertices,
-                    &mut indices,
-                    &box_verts,
-                    &box_idx,
-                    full_tf,
-                    [0.5, 0.52, 0.55, 1.0],
-                );
-            }
+            // Links without visuals simply render nothing (no placeholder).
         }
     }
 
-    for object in &world.objects {
-        // Fixed 0.3m box: model_scale is applied once by the transform below,
-        // so do NOT size the box by model_scale or it gets double-scaled.
-        let (obj_verts, obj_idx) = gen_mesh(&Geom::Box { size: [0.3, 0.3, 0.3] }, 1.0);
-        let transform = Mat4::from_translation(Vec3::from(object.position) * scale);
-        let is_selected = options.selected_link.as_deref() == Some(object.id.as_str());
-        let color = if is_selected {
-            options.accent_color
-        } else {
-            [0.55, 0.55, 0.58, 1.0]
-        };
-        push_mesh(&mut vertices, &mut indices, &obj_verts, &obj_idx, transform, color);
-    }
+    // World objects simply render nothing (no placeholder boxes).
 
     (vertices, indices)
 }
