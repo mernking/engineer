@@ -24,7 +24,7 @@ pub fn gen_mesh(geom: &Geom, model_scale: f32) -> (Vec<Vertex>, Vec<u32>) {
     }
 }
 
-pub fn load_mesh_scaled(path: &str, scale: [f32; 3], model_scale: f32) -> (Vec<Vertex>, Vec<u32>) {
+pub fn load_mesh_scaled(path: &str, scale: [f32; 3], _model_scale: f32) -> (Vec<Vertex>, Vec<u32>) {
     let lower = path.to_lowercase();
     let mesh = if lower.ends_with(".obj") {
         load_obj(path).or_else(|| load_stl(path))
@@ -37,13 +37,11 @@ pub fn load_mesh_scaled(path: &str, scale: [f32; 3], model_scale: f32) -> (Vec<V
         _ => {
             // If mesh failed to load or file not found, generate a visible
             // placeholder marker so the user can see where the link is rather
-            // than having a completely invisible model. Fallback boxes are sized
-            // by model_scale (not the URDF mesh scale attribute) so every
-            // placeholder is consistent, regardless of whether the mesh file
-            // exists or what scale the URDF declared.
+            // than having a completely invisible model. Use a fixed 0.2m box:
+            // model_scale is applied once by build_scene's full_tf, so do NOT
+            // include model_scale here or the box gets double-scaled.
             eprintln!("Warning: Mesh file could not be loaded: {}", path);
-            let size = 0.2 * model_scale.max(1e-4);
-            let (v, i) = gen_box(size, size, size);
+            let (v, i) = gen_box(0.2, 0.2, 0.2);
             (v, i, true)
         }
     };

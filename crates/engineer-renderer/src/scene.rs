@@ -230,8 +230,10 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
             }
             // Links with no visuals (common in exported URDFs) still get a
             // visible placeholder box so the robot structure is never empty.
+            // Fixed 0.2m box: model_scale is applied once by full_tf below,
+            // so do NOT size the box by model_scale or it gets double-scaled.
             if link.visuals.is_empty() {
-                let (box_verts, box_idx) = gen_mesh(&Geom::Box { size: [0.2 * scale, 0.2 * scale, 0.2 * scale] }, 1.0);
+                let (box_verts, box_idx) = gen_mesh(&Geom::Box { size: [0.2, 0.2, 0.2] }, 1.0);
                 let full_tf = scale_mat * (offset * base_tf);
                 push_mesh(
                     &mut vertices,
@@ -246,7 +248,9 @@ pub fn build_scene(world: &World, options: &SceneOptions) -> (Vec<Vertex>, Vec<u
     }
 
     for object in &world.objects {
-        let (obj_verts, obj_idx) = gen_mesh(&Geom::Box { size: [0.3 * scale, 0.3 * scale, 0.3 * scale] }, 1.0);
+        // Fixed 0.3m box: model_scale is applied once by the transform below,
+        // so do NOT size the box by model_scale or it gets double-scaled.
+        let (obj_verts, obj_idx) = gen_mesh(&Geom::Box { size: [0.3, 0.3, 0.3] }, 1.0);
         let transform = Mat4::from_translation(Vec3::from(object.position) * scale);
         let is_selected = options.selected_link.as_deref() == Some(object.id.as_str());
         let color = if is_selected {
