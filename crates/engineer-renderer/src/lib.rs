@@ -32,18 +32,20 @@ pub fn load_mesh_scaled(path: &str, scale: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) 
         load_stl(path).or_else(|| load_obj(path))
     };
 
-    let (mut verts, idx) = match mesh {
-        Some(m) if !m.0.is_empty() => m,
+    let (mut verts, idx, is_fallback) = match mesh {
+        Some(m) if !m.0.is_empty() => (m.0, m.1, false),
         _ => {
             // If mesh failed to load or file not found, generate a visible
             // placeholder marker so the user can see where the link is rather
-            // than having a completely invisible model.
+            // than having a completely invisible model. The box is already
+            // sized by the mesh scale attribute, so do not re-apply scale below.
             eprintln!("Warning: Mesh file could not be loaded: {}", path);
-            gen_box(
-                0.5 * scale[0].abs().max(0.1),
-                0.5 * scale[1].abs().max(0.1),
-                0.5 * scale[2].abs().max(0.1),
-            )
+            let (v, i) = gen_box(
+                scale[0].abs().max(0.1),
+                scale[1].abs().max(0.1),
+                scale[2].abs().max(0.1),
+            );
+            (v, i, true)
         }
     };
 
@@ -52,7 +54,9 @@ pub fn load_mesh_scaled(path: &str, scale: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) 
     let sz = scale[2];
     let is_identity = (sx - 1.0).abs() < 1e-6 && (sy - 1.0).abs() < 1e-6 && (sz - 1.0).abs() < 1e-6;
 
-    if !is_identity {
+    // Apply mesh scale to loaded-mesh vertices only. Fallback boxes are already
+    // scaled by the mesh scale attribute, so skip re-application.
+    if !is_identity && !is_fallback {
         for v in &mut verts {
             v.pos[0] *= sx;
             v.pos[1] *= sy;
