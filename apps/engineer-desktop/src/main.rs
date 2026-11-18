@@ -38,6 +38,7 @@ struct ViewportResources {
     target: Option<SceneTarget>,
     size: (u32, u32),
     texture_id: Option<egui::TextureId>,
+    clear_color: wgpu::Color,
 }
 
 struct SceneTarget {
@@ -54,6 +55,7 @@ impl ViewportResources {
             target: None,
             size: (0, 0),
             texture_id: None,
+            clear_color: wgpu::Color::BLACK,
         }
     }
 
@@ -104,7 +106,7 @@ impl ViewportResources {
         vertices: &[Vertex],
         indices: &[u32],
         uniforms: &Uniforms,
-        clear_color: wgpu::Color,
+        clear: bool,
         pipeline: &wgpu::RenderPipeline,
     ) {
         self.queue
@@ -118,6 +120,11 @@ impl ViewportResources {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
+            let color_op = if clear {
+                wgpu::LoadOp::Clear(self.clear_color)
+            } else {
+                wgpu::LoadOp::Load
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -125,14 +132,18 @@ impl ViewportResources {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_color),
+                        load: color_op,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &target.depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: if clear {
+                            wgpu::LoadOp::Clear(1.0)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -1209,12 +1220,14 @@ impl eframe::App for App {
                 a: 1.0,
             };
 
+            resources.clear_color = clear_color;
+
             // Draw the main scene with the standard depth-write pipeline.
             resources.render(
                 &vertices,
                 &indices,
                 &uniforms,
-                clear_color,
+                true,
                 &resources.scene.pipeline,
             );
             // Draw the axis gizmo with depth-writes disabled so it stays on top,
@@ -1228,7 +1241,7 @@ impl eframe::App for App {
                 &axis_verts_drawn,
                 &axis_idx,
                 &axis_uniforms,
-                clear_color,
+                false,
                 &resources.scene.axes_pipeline,
             );
 
