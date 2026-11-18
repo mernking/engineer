@@ -15,16 +15,16 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
-pub fn gen_mesh(geom: &Geom) -> (Vec<Vertex>, Vec<u32>) {
+pub fn gen_mesh(geom: &Geom, model_scale: f32) -> (Vec<Vertex>, Vec<u32>) {
     match geom {
         Geom::Box { size } => gen_box(size[0], size[1], size[2]),
         Geom::Sphere { radius } => gen_sphere(*radius),
         Geom::Cylinder { radius, length } => gen_cylinder(*radius, *length),
-        Geom::Mesh { filename, scale } => load_mesh_scaled(filename, *scale),
+        Geom::Mesh { filename, scale } => load_mesh_scaled(filename, *scale, model_scale),
     }
 }
 
-pub fn load_mesh_scaled(path: &str, scale: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) {
+pub fn load_mesh_scaled(path: &str, scale: [f32; 3], model_scale: f32) -> (Vec<Vertex>, Vec<u32>) {
     let lower = path.to_lowercase();
     let mesh = if lower.ends_with(".obj") {
         load_obj(path).or_else(|| load_stl(path))
@@ -37,14 +37,13 @@ pub fn load_mesh_scaled(path: &str, scale: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) 
         _ => {
             // If mesh failed to load or file not found, generate a visible
             // placeholder marker so the user can see where the link is rather
-            // than having a completely invisible model. The box is already
-            // sized by the mesh scale attribute, so do not re-apply scale below.
+            // than having a completely invisible model. Fallback boxes are sized
+            // by model_scale (not the URDF mesh scale attribute) so every
+            // placeholder is consistent, regardless of whether the mesh file
+            // exists or what scale the URDF declared.
             eprintln!("Warning: Mesh file could not be loaded: {}", path);
-            let (v, i) = gen_box(
-                scale[0].abs().max(0.1),
-                scale[1].abs().max(0.1),
-                scale[2].abs().max(0.1),
-            );
+            let size = 0.2 * model_scale.max(1e-4);
+            let (v, i) = gen_box(size, size, size);
             (v, i, true)
         }
     };
@@ -55,7 +54,7 @@ pub fn load_mesh_scaled(path: &str, scale: [f32; 3]) -> (Vec<Vertex>, Vec<u32>) 
     let is_identity = (sx - 1.0).abs() < 1e-6 && (sy - 1.0).abs() < 1e-6 && (sz - 1.0).abs() < 1e-6;
 
     // Apply mesh scale to loaded-mesh vertices only. Fallback boxes are already
-    // scaled by the mesh scale attribute, so skip re-application.
+    // sized by model_scale, so skip re-application.
     if !is_identity && !is_fallback {
         for v in &mut verts {
             v.pos[0] *= sx;
@@ -626,7 +625,7 @@ mod tests {
 
     #[test]
     fn test_box_face_winding_outward() {
-        let (verts, idx) = gen_mesh(&Geom::Box { size: [1.0, 1.0, 1.0] });
+        let (verts, idx) = gen_mesh(&Geom::Box { size: [1.0, 1.0, 1.0] }, 1.0);
         for chunk in idx.chunks(3) {
             let v0 = glam::Vec3::from(verts[chunk[0] as usize].pos);
             let v1 = glam::Vec3::from(verts[chunk[1] as usize].pos);
@@ -643,7 +642,7 @@ mod tests {
 
     #[test]
     fn test_cylinder_has_end_caps() {
-        let (verts, idx) = gen_mesh(&Geom::Cylinder { radius: 1.0, length: 2.0 });
+        let (verts, idx) = gen_mesh(&Geom::Cylinder { radius: 1.0, length: 2.0 }, 1.0);
         // Top cap triangles must have normals pointing along +Z in Z-up system
         let has_top_cap = idx.chunks(3).any(|c| {
             let n = verts[c[0] as usize].norm;
@@ -660,7 +659,7 @@ mod tests {
 
     #[test]
     fn test_sphere_outward_winding() {
-        let (verts, idx) = gen_mesh(&Geom::Sphere { radius: 1.0 });
+        let (verts, idx) = gen_mesh(&Geom::Sphere { radius: 1.0 }, 1.0);
         let mut non_degenerate = 0;
         for chunk in idx.chunks(3) {
             let v0 = glam::Vec3::from(verts[chunk[0] as usize].pos);
@@ -682,7 +681,7 @@ mod tests {
 
     #[test]
     fn test_gen_box() {
-        let (verts, idx) = gen_mesh(&Geom::Box { size: [1.0, 2.0, 3.0] });
+        let (verts, idx) = gen_mesh(&Geom::Box { size: [1.0, 2.0, 3.0] }, 1.0);
         assert_eq!(verts.len(), 24);
         assert_eq!(idx.len(), 36);
         for v in &verts {
@@ -693,14 +692,14 @@ mod tests {
 
     #[test]
     fn test_gen_box_scale() {
-        let (verts, _) = gen_mesh(&Geom::Box { size: [2.0, 1.0, 1.0] });
+        let (verts, _) = gen_mesh(&Geom::Box { size: [2.0, 1.0, 1.0] }, 1.0);
         let max_x = verts.iter().map(|v| v.pos[0].abs()).fold(0.0f32, f32::max);
         assert!((max_x - 1.0).abs() < 1e-4);
     }
 
     #[test]
     fn test_gen_sphere() {
-        let (verts, idx) = gen_mesh(&Geom::Sphere { radius: 1.0 });
+        let (verts, idx) = gen_mesh(&Geom::Sphere { radius: 1.0 }, 1.0);
         assert!(!verts.is_empty());
         assert!(!idx.is_empty());
         for v in &verts {
@@ -711,7 +710,7 @@ mod tests {
 
     #[test]
     fn test_gen_cylinder() {
-        let (verts, idx) = gen_mesh(&Geom::Cylinder { radius: 1.0, length: 2.0 });
+        let (verts, idx) = gen_mesh(&Geom::Cylinder { radius: 1.0, length: 2.0 }, 1.0);
         assert!(!verts.is_empty());
         assert!(!idx.is_empty());
         let has_top = verts.iter().any(|v| (v.pos[1] - 1.0).abs() < 1e-4);
@@ -727,7 +726,7 @@ mod tests {
             Geom::Sphere { radius: 0.5 },
             Geom::Cylinder { radius: 0.5, length: 1.0 },
         ] {
-            let (verts, idx) = gen_mesh(&geom);
+            let (verts, idx) = gen_mesh(&geom, 1.0);
             assert!(!verts.is_empty());
             assert!(!idx.is_empty());
         }
@@ -750,7 +749,7 @@ mod tests {
         let stl = "solid cube\n  facet normal 0 0 1\n    outer loop\n      vertex 1 2 3\n      vertex 4 5 6\n      vertex 7 8 9\n    endloop\n  endfacet\nendsolid cube\n";
         let path = "/tmp/engineer_test_scale.stl";
         std::fs::write(path, stl).expect("write stl");
-        let (verts, idx) = load_mesh_scaled(path, [0.001, 0.001, 0.001]);
+        let (verts, idx) = load_mesh_scaled(path, [0.001, 0.001, 0.001], 1.0);
         assert_eq!(verts.len(), 3);
         assert_eq!(idx.len(), 3);
         assert!((verts[0].pos[0] - 0.001).abs() < 1e-6);
