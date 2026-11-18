@@ -218,6 +218,8 @@ struct App {
     language: String,
     right_tab: RightTab,
     model_scale_input: String,
+    // Per-joint enable/disable state for the Joint Controls panel.
+    joint_enabled: Vec<bool>,
     // Gizmo drag state
     gizmo_dragging: bool,
     gizmo_start_pos: Vec3,
@@ -288,6 +290,7 @@ int main() {
             language: "cpp".into(),
             right_tab: RightTab::Code,
             model_scale_input: format!("{}", SceneOptions::default().model_scale),
+            joint_enabled: Vec::new(),
             gizmo_dragging: false,
             gizmo_start_pos: Vec3::ZERO,
             gizmo_start_screen: egui::Vec2::ZERO,
@@ -857,11 +860,13 @@ impl eframe::App for App {
                         ui.heading("Joint Controls");
                         // Snapshot joint state under one lock, then release it
                         // before mutating values via sliders.
-                        let (name, controller_path, joint_values, limits): (
+                        let (name, controller_path, joint_values, limits, joint_names, joint_types): (
                             String,
                             Option<String>,
                             Vec<f32>,
                             Vec<std::ops::RangeInclusive<f32>>,
+                            Vec<String>,
+                            Vec<String>,
                         ) = {
                             let st = self.world_lock();
                             let inst = match st
@@ -884,8 +889,14 @@ impl eframe::App for App {
                                     .iter()
                                     .map(|j| j.lower..=j.upper)
                                     .collect(),
+                                inst.robot.joints.iter().map(|j| j.name.clone()).collect(),
+                                inst.robot.joints.iter().map(|j| j.joint_type.clone()).collect(),
                             )
                         };
+                        // Ensure joint_enabled matches the joint count.
+                        if self.joint_enabled.len() != joint_values.len() {
+                            self.joint_enabled = vec![true; joint_values.len()];
+                        }
                         ui.label(format!("Robot: {}", name));
                         if let Some(ref cp) = controller_path {
                             ui.label(format!("Controller: {}", cp));
@@ -893,15 +904,25 @@ impl eframe::App for App {
                         let mut changed = false;
                         let mut new_values = joint_values.clone();
                         for index in 0..joint_values.len() {
-                            ui.label(format!("Joint {}", index));
-                            let mut value = new_values[index];
-                            if ui
-                                .add(egui::Slider::new(&mut value, limits[index].clone()))
-                                .changed()
-                            {
-                                new_values[index] = value;
-                                changed = true;
-                            }
+                            ui.horizontal(|ui| {
+                                let mut enabled = self.joint_enabled[index];
+                                if ui.checkbox(&mut enabled, "Enable").clicked() {
+                                    self.joint_enabled[index] = enabled;
+                                    changed = true;
+                                }
+                                if !enabled {
+                                    new_values[index] = 0.0;
+                                }
+                                ui.label(format!("{} [{}]", joint_names[index], joint_types[index]));
+                                let mut value = new_values[index];
+                                if ui
+                                    .add(egui::Slider::new(&mut value, limits[index].clone()))
+                                    .changed()
+                                {
+                                    new_values[index] = value;
+                                    changed = true;
+                                }
+                            });
                         }
                         if changed {
                             if let Ok(mut st) = self.shared.try_lock() {
