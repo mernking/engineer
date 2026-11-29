@@ -1,9 +1,0 @@
-[package]
-name = "engineer-cli"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-engineer-core = { workspace = true }
-clap = { workspace = true }
-serde_json = { workspace = true }

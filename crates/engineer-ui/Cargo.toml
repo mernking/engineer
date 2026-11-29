@@ -1,8 +1,0 @@
-[package]
-name = "engineer-ui"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-engineer-core = { workspace = true }
-egui = { workspace = true }
