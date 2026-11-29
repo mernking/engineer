@@ -1,8 +1,8 @@
 # Engineer — Status
 
 Last updated: 2026-11-29
-Current milestone: **M14 — Foundation**
-State: design approved, implementation starting
+Current milestone: **M15 — URDF + FK + Joint Control**
+State: M14 complete, M15 starting
 
 ## Where we are
 
@@ -17,23 +17,21 @@ interface, keeping `docs/note.md` as the product specification.
 - ADR-0001: Bevy hosts, egui is the chrome, viewport renders to a texture.
 - ADR-0002: three-crate layout, renderer-agnostic core.
 - `note.md` amended where it named wgpu directly.
+- **M14 — Foundation** (complete):
+  - Workspace + `.gitignore`
+  - `engineer-core`: project model, design tokens, contrast maths (WCAG)
+  - `engineer-scene`: camera rig, grid, axes, scene theme resource
+  - `engineer-ui`: theme application, shell panels, settings window
+  - `engineer-desktop`: Bevy app, viewport texture bridge, AppState
+  - Tests: core tokens/contrast/project round-trip, scene smoke, UI mapping (47 tests)
+  - ADR-0003: viewport texture bridge
 
 ## In progress
 
-M14 — Foundation.
-
-Checklist:
-- [ ] Workspace + `.gitignore`
-- [ ] `engineer-core`: project model, design tokens, contrast maths
-- [ ] `engineer-scene`: camera rig, grid, axes, scene theme resource
-- [ ] `engineer-ui`: theme application, shell panels, settings window
-- [ ] `engineer-desktop`: Bevy app, viewport texture bridge, AppState
-- [ ] Tests: core tokens/contrast/project round-trip, scene smoke, UI mapping
-- [ ] ADR-0003: viewport texture bridge
+M15 — URDF import, FK, joint control, viewport selection.
 
 ## Next
 
-- M15 — URDF import, FK, joint control, viewport selection.
 - M16 — Timeline and keyframes.
 - M17 — IK and the six-axis arm demo.
 - M18 — UI completeness (density, monochrome intensity, viewport settings).

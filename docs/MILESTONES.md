@@ -93,3 +93,27 @@ Acceptance: app launches, loads robot.urdf, displays robot, sliders move joints.
   * Application starts with a clean, empty project (0 robots, 0 objects) as requested.
   * Removed intrusive centered viewport modal dialog, providing an unobstructed CAD viewport with floor grid, axes, and toolbar.
   * "Load Sample Robot" remains available on demand under the File menu.
+
+## M14 — Foundation: Bevy + egui Desktop Shell (done)
+- Workspace with 4 crates: `engineer-core`, `engineer-scene`, `engineer-ui`, `apps/engineer-desktop`.
+- `engineer-core` (no bevy/egui deps):
+  - Color maths: `Rgba` with WCAG relative luminance, contrast ratio, lighten/darken, hex parse, `ensure_contrast`.
+  - Semantic theme tokens: `ThemeMode` (Dark/Light/System), `ThemeTokens` with 18 tokens, accent variant derivation.
+  - Versioned project model: `Project` with `schema_version=1`, `Appearance`, JSON round-trip tests.
+- `engineer-scene` (Bevy plugin):
+  - `OrbitCamera` with presets (Isometric, Top, Front, Right), pan/zoom/frame, pitch clamping.
+  - Floor grid (1m minor, 10m major) and RGB axes via gizmos.
+  - `SceneTheme` resource mapping tokens to Bevy colors.
+  - `ViewportTarget`: Bgra8UnormSrgb render target, physical pixel sizing, Msaa::Off.
+- `engineer-ui` (egui panels):
+  - `apply_theme`: maps tokens to egui `Visuals` (panel, widget, text, selection, warning/error).
+  - Application shell: menu bar, resizable left/right/bottom panels, central panel, status bar.
+  - Settings window: theme mode selector, accent hex input + presets, contrast warning, reset.
+  - Layout persistence: `LayoutState` (panel widths, open flags) serialized to config dir.
+- `engineer-desktop`:
+  - Bevy app with two cameras: WindowCamera (egui context) + ViewportCamera (render target).
+  - Viewport bridge: `ViewportBridge` prepares texture, registers with egui, handles resize.
+  - `AppState`: project, tokens, ui_state, selection, console log.
+  - File operations: New/Open/Save/SaveAs via rfd (stubbed), layout auto-save.
+- Tests: 47 total (26 core + 15 scene + 4 ui + 2 desktop).
+- ADR-0003: Viewport Texture Bridge recorded.
