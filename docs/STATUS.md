@@ -1,0 +1,52 @@
+# Engineer — Status
+
+Last updated: 2026-11-29
+Current milestone: **M14 — Foundation**
+State: design approved, implementation starting
+
+## Where we are
+
+The repository was reset on 2026-11-29 (`the reset`). Everything except `docs/`
+was deleted. We are rebuilding from zero with Bevy for 3D and egui for the
+interface, keeping `docs/note.md` as the product specification.
+
+## Done
+
+- M0–M13 of the old build (see `docs/MILESTONES.md`) — historical, code deleted.
+- Rebuild design approved: `docs/superpowers/specs/2026-11-29-engineer-rebuild-design.md`
+- ADR-0001: Bevy hosts, egui is the chrome, viewport renders to a texture.
+- ADR-0002: three-crate layout, renderer-agnostic core.
+- `note.md` amended where it named wgpu directly.
+
+## In progress
+
+M14 — Foundation.
+
+Checklist:
+- [ ] Workspace + `.gitignore`
+- [ ] `engineer-core`: project model, design tokens, contrast maths
+- [ ] `engineer-scene`: camera rig, grid, axes, scene theme resource
+- [ ] `engineer-ui`: theme application, shell panels, settings window
+- [ ] `engineer-desktop`: Bevy app, viewport texture bridge, AppState
+- [ ] Tests: core tokens/contrast/project round-trip, scene smoke, UI mapping
+- [ ] ADR-0003: viewport texture bridge
+
+## Next
+
+- M15 — URDF import, FK, joint control, viewport selection.
+- M16 — Timeline and keyframes.
+- M17 — IK and the six-axis arm demo.
+- M18 — UI completeness (density, monochrome intensity, viewport settings).
+
+## Known risks
+
+- The viewport texture bridge is the highest-risk piece of M14. Rules are in
+  the design doc (D2); fallback is window-rendered 3D with egui overlaid.
+- Bevy compile times. Dev profile uses `dynamic_linking`.
+
+## How to run
+
+```bash
+cargo run -p engineer-desktop
+cargo test --workspace
+```

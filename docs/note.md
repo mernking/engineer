@@ -6,7 +6,7 @@
 **Project category:** Engineering simulation and virtual commissioning  
 **Primary implementation language:** Rust  
 **Desktop framework:** Egui  
-**3D rendering:** wgpu  
+**3D rendering:** Bevy (wgpu underneath) — see ADR-0001  
 **Initial engineering discipline:** Robotics  
 **First robot programming language:** C++  
 **Second robot programming language:** C  
@@ -207,7 +207,7 @@ Final selection requires technical research and compatibility testing.
 | --- | --- |
 | Core language | Rust |
 | GUI | Egui |
-| 3D rendering | wgpu |
+| 3D rendering | Bevy (wgpu underneath, ADR-0001) |
 | Physics | Rapier or a suitable robotics physics engine |
 | Model importing | URDF parser |
 | Kinematics | Robotics-compatible kinematics library |
@@ -364,7 +364,8 @@ Engineer Desktop is the primary graphical application.
 
 It will use Rust and Egui for the interface.
 
-The 3D environment will use a dedicated rendering system based on wgpu.
+The 3D environment will use Bevy (which renders through wgpu) inside the egui
+shell — see ADR-0001.
 
 ## 6.1 Interface design
 
@@ -1427,6 +1428,8 @@ engineer/
 ```
 
 The structure can evolve as implementation requirements become clearer.
+Superseded by ADR-0002 (three-crate layout) as of the rebuild; the broader
+directory layout above still applies.
 
 ---
 
