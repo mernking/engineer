@@ -1,0 +1,1 @@
+room for external control support and audio system by Steam Audio: A free, open-source cross-platform toolkit developed by Valve that provides HRTF-based 3D positional audio, Ambisonic spatialisation, and physics-based sound propagation (occlusion, reflections, reverb). ⁠ It integrates natively with Unity, Unreal Engine, FMOD Studio, and Wwise.

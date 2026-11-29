@@ -1,0 +1,23 @@
+[package]
+name = "engineer-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Engineer desktop application."
+
+[[bin]]
+name = "engineer-desktop"
+path = "src/main.rs"
+
+[dependencies]
+engineer-core.workspace = true
+engineer-scene.workspace = true
+engineer-ui.workspace = true
+bevy.workspace = true
+bevy_egui.workspace = true
+egui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rfd = "0.18"
+directories = "6"
