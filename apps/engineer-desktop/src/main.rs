@@ -1,8 +1,7 @@
 //! Engineer desktop application entry point.
 
 use bevy::prelude::*;
-use bevy_egui::EguiPlugin;
-use engineer_desktop::app::{AppState, DesktopPlugin};
+use engineer_desktop::app::DesktopPlugin;
 
 fn main() {
     App::new()
@@ -15,7 +14,6 @@ fn main() {
                 }),
                 ..default()
             }),
-            EguiPlugin::default(),
             DesktopPlugin,
         ))
         .insert_resource(ClearColor(bevy::prelude::Color::BLACK))

@@ -1,8 +1,10 @@
 //! The render target the viewport camera draws into.
 //!
-//! The image is sized in physical pixels. The desktop layer registers its
-//! handle with egui and re-registers whenever [`ViewportTarget::ensure_size`]
-//! reports that a new handle was created.
+//! The image is sized in physical pixels and resized **in place**: the handle
+//! never changes, so the camera's `RenderTarget` and the egui texture
+//! registration stay valid for the life of the application. Recreating the
+//! image on every panel resize would force re-registering the egui texture
+//! and retargeting the camera each time.
 
 use bevy::image::Image;
 use bevy::prelude::*;
@@ -40,15 +42,24 @@ impl ViewportTarget {
         self.size.x.max(1) as f32 / self.size.y.max(1) as f32
     }
 
-    /// Resize if needed. Returns `true` when a new image was created, which
-    /// means the caller must drop the old egui texture id and register the
-    /// new handle.
+    /// Resize the existing image in place if needed.
+    ///
+    /// Returns `true` when the size changed. The handle is unchanged either
+    /// way, so no caller needs to re-register anything.
     pub fn ensure_size(&mut self, images: &mut Assets<Image>, size: UVec2) -> bool {
         let size = clamp_size(size);
         if size == self.size {
             return false;
         }
         self.size = size;
+        if let Some(handle) = &self.image {
+            if let Some(mut image) = images.get_mut(handle) {
+                image.resize(extent_of(size));
+                return true;
+            }
+        }
+        // The asset vanished (should not happen in normal operation);
+        // recreate so the camera never points at nothing.
         self.image = Some(create_image(images, size));
         true
     }
@@ -59,12 +70,16 @@ fn clamp_size(size: UVec2) -> UVec2 {
     UVec2::new(size.x.max(1), size.y.max(1))
 }
 
-fn create_image(images: &mut Assets<Image>, size: UVec2) -> Handle<Image> {
-    let extent = Extent3d {
+fn extent_of(size: UVec2) -> Extent3d {
+    Extent3d {
         width: size.x,
         height: size.y,
         depth_or_array_layers: 1,
-    };
+    }
+}
+
+fn create_image(images: &mut Assets<Image>, size: UVec2) -> Handle<Image> {
+    let extent = extent_of(size);
     let mut image = Image {
         texture_descriptor: TextureDescriptor {
             label: Some("engineer-viewport"),
@@ -103,14 +118,17 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_size_creates_a_new_handle() {
+    fn a_changed_size_keeps_the_handle_and_updates_the_image() {
         let mut images = assets();
         let mut target = ViewportTarget::new(&mut images, UVec2::new(640, 480));
         let handle = target.image().cloned().unwrap();
-        let recreated = target.ensure_size(&mut images, UVec2::new(800, 600));
-        assert!(recreated);
-        assert_ne!(*target.image().unwrap(), handle);
+        let changed = target.ensure_size(&mut images, UVec2::new(800, 600));
+        assert!(changed);
+        assert_eq!(*target.image().unwrap(), handle, "handle must not change");
         assert_eq!(target.size(), UVec2::new(800, 600));
+        let image = images.get(&handle).expect("image exists");
+        assert_eq!(image.texture_descriptor.size.width, 800);
+        assert_eq!(image.texture_descriptor.size.height, 600);
     }
 
     #[test]

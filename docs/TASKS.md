@@ -11,20 +11,22 @@ Rule: every task ends with tests green, a commit, and this file updated.
   two competing viewport images, layout saved to disk every frame).
   Fixing that now as "M14.1" before M15.
 
-## M14.1 — Bridge correction (in progress)
+## M14.1 — Bridge correction (done 2026-12-23)
 
-- [ ] Viewport image resized in place to the central panel (physical px),
+- [x] Viewport image resized in place to the central panel (physical px),
       one handle for the camera target and the egui texture
-- [ ] Remove duplicate lights (app.rs spawn_lights vs scene spawn)
-- [ ] Remove orphan `ViewportTarget` creation in `init_app_state`
-- [ ] Layout persisted only when it changes (not every frame)
-- [ ] Camera input from egui: left-drag orbit, middle/right/Shift-drag pan,
+- [x] Remove duplicate lights (app.rs spawn_lights vs scene spawn)
+- [x] Remove orphan `ViewportTarget` creation in `init_app_state`
+- [x] Layout persisted only when it changes (not every frame)
+- [x] Camera input from egui: left-drag orbit, middle/right/Shift-drag pan,
       wheel zoom (via the viewport `Response`, per design D2)
-- [ ] Viewport toolbar: Iso / Top / Front / Right / Fit / Persp-Ortho / Grid / Axes
-- [ ] Status bar actually shown (panel order: menu, status, console, sides, central)
-- [ ] Console panel shows real log lines (icon + text, never colour alone)
-- [ ] Zero compiler warnings in the workspace
-- [ ] Smoke-run the app; commit
+- [x] Viewport toolbar: Iso / Top / Front / Right / Fit / Persp-Ortho / Grid / Axes
+- [x] Status bar actually shown (panel order: menu, status, console, sides, central)
+- [x] Console panel shows real log lines (icon + text, never colour alone)
+- [x] Zero compiler warnings in the workspace
+- [x] Smoke-run the app (20 s, window + egui + Vulkan init, no panic); commit
+- Tests: 54 passing. Note: a corrupt-artifact link error after the
+  interrupted session cleared with `cargo clean -p bevy_ecs ...`.
 
 ## M15 — URDF + FK + joint control
 

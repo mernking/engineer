@@ -1,11 +1,18 @@
-//! The application shell: menu bar, panels, status bar, and settings window.
+//! The application shell: menu bar, panels, status bar, viewport, toolbar.
+//!
+//! Panel order matters in egui: panels are added from the outside in and
+//! `CentralPanel` last. Top → status (bottom edge) → console → sides →
+//! central.
 
 use std::path::PathBuf;
 
-use egui::{CentralPanel, MenuBar, Panel, Ui};
+use egui::{
+    CentralPanel, Color32, MenuBar, Panel, Pos2, Rect, Sense, TextureId, Ui,
+};
 use engineer_core::{Project, ThemeTokens};
 
 use crate::layout::LayoutState;
+use crate::panels::console::LogLine;
 use crate::panels::{console, explorer, properties};
 
 /// Actions that can come from the menu bar.
@@ -22,11 +29,79 @@ pub enum MenuAction {
     Quit,
 }
 
+/// One-shot viewport toolbar commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewportCommand {
+    PresetIsometric,
+    PresetTop,
+    PresetFront,
+    PresetRight,
+    Fit,
+    ToggleProjection,
+    ToggleGrid,
+    ToggleAxes,
+}
+
+impl ViewportCommand {
+    pub fn preset(self) -> Option<usize> {
+        match self {
+            ViewportCommand::PresetIsometric => Some(0),
+            ViewportCommand::PresetTop => Some(1),
+            ViewportCommand::PresetFront => Some(2),
+            ViewportCommand::PresetRight => Some(3),
+            _ => None,
+        }
+    }
+}
+
+/// Read-only viewport state the toolbar needs to label its toggles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportViewState {
+    pub orthographic: bool,
+    pub grid_visible: bool,
+    pub axes_visible: bool,
+}
+
+impl Default for ViewportViewState {
+    fn default() -> Self {
+        Self { orthographic: false, grid_visible: true, axes_visible: true }
+    }
+}
+
+/// Status bar contents.
+#[derive(Clone, Debug, Default)]
+pub struct StatusInfo {
+    pub object_count: usize,
+    pub selection_label: String,
+}
+
+/// Everything the shell needs for one frame, borrowed.
+pub struct ShellFrame<'a> {
+    pub project: &'a Project,
+    #[allow(dead_code)]
+    pub tokens: &'a ThemeTokens,
+    pub viewport_texture: Option<TextureId>,
+    pub view_state: ViewportViewState,
+    pub log_lines: &'a [LogLine],
+    pub status: StatusInfo,
+}
+
 /// Output from drawing the shell.
 #[derive(Clone, Debug, Default)]
 pub struct ShellOutput {
     pub menu: MenuAction,
     pub settings_open: bool,
+    /// Logical-pixel rect of the viewport image this frame.
+    pub viewport_rect: Option<Rect>,
+    /// Left-drag delta (points, y down) for orbiting.
+    pub orbit_delta: egui::Vec2,
+    /// Middle/right/Shift-drag delta (points, y down) for panning.
+    pub pan_delta: egui::Vec2,
+    /// Smooth scroll delta while hovered (positive = wheel up = zoom in).
+    pub scroll_delta: f32,
+    /// A clean click on the viewport, as normalised (0..1) coordinates.
+    pub viewport_click: Option<egui::Vec2>,
+    pub viewport_command: Option<ViewportCommand>,
 }
 
 /// Mutable UI state that persists across frames.
@@ -39,84 +114,177 @@ pub struct UiState {
 }
 
 /// Draw the complete application shell on the given root Ui.
-///
-/// The root Ui should be created by the caller (e.g., in the bevy_egui system)
-/// using `Ui::new(ctx.clone(), "root".into(), UiBuilder::new()...)`.
-pub fn draw_shell(
-    root_ui: &mut Ui,
-    ui_state: &mut UiState,
-    project: &Project,
-    _tokens: &ThemeTokens,
-) -> ShellOutput {
+pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_>) -> ShellOutput {
     let mut output = ShellOutput::default();
+    let ShellFrame {
+        project,
+        tokens: _,
+        viewport_texture,
+        view_state,
+        log_lines,
+        status,
+    } = frame;
 
-    // Menu bar - top panel
+    // Menu bar — top edge.
     Panel::top("menu_bar").show(root_ui, |ui| {
         output.menu = draw_menu_bar(ui, ui_state, project);
     });
 
-    // Settings window (windows can be shown directly on context, but we'll use the root_ui approach)
-    // Note: Windows are handled differently - they use ctx directly
-    // For now, we'll skip the settings window here and handle it separately
+    // Status bar — outermost bottom panel, so it sits on the window edge.
+    Panel::bottom("status_bar")
+        .exact_size(24.0)
+        .show_separator_line(true)
+        .show(root_ui, |ui| {
+            draw_status_bar(ui, project, &status);
+        });
 
-    // Left panel - Scene Explorer
+    // Console — bottom panel above the status bar.
+    if ui_state.layout.bottom_open {
+        let inner = Panel::bottom("console")
+            .resizable(true)
+            .default_size(ui_state.layout.bottom_height)
+            .size_range(120.0..=500.0)
+            .show(root_ui, |ui| {
+                console::draw_console(ui, log_lines);
+            });
+        ui_state.layout.bottom_height = inner.response.rect.height();
+    }
+
+    // Scene Explorer — left.
     if ui_state.layout.left_open {
-        Panel::left("scene_explorer")
+        let inner = Panel::left("scene_explorer")
             .resizable(true)
             .default_size(ui_state.layout.left_width)
             .size_range(200.0..=600.0)
             .show(root_ui, |ui| {
                 explorer::draw_explorer(ui, project);
-                ui_state.layout.left_width = ui.available_width();
             });
+        ui_state.layout.left_width = inner.response.rect.width();
     }
 
-    // Right panel - Properties
+    // Properties — right.
     if ui_state.layout.right_open {
-        Panel::right("properties")
+        let inner = Panel::right("properties")
             .resizable(true)
             .default_size(ui_state.layout.right_width)
             .size_range(240.0..=600.0)
             .show(root_ui, |ui| {
                 properties::draw_properties(ui, project);
-                ui_state.layout.right_width = ui.available_width();
             });
+        ui_state.layout.right_width = inner.response.rect.width();
     }
 
-    // Bottom panel - Console
-    if ui_state.layout.bottom_open {
-        Panel::bottom("console")
-            .resizable(true)
-            .default_size(ui_state.layout.bottom_height)
-            .size_range(120.0..=500.0)
-            .show(root_ui, |ui| {
-                console::draw_console(ui, project);
-                ui_state.layout.bottom_height = ui.available_height();
-            });
-    }
-
-    // Central panel - Viewport (placeholder for now)
+    // Central panel — the 3D viewport. Must be last.
     CentralPanel::default().show(root_ui, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(50.0);
-            ui.heading("3D Viewport");
-            ui.label("(Bevy viewport will appear here)");
-        });
+        draw_viewport(ui, viewport_texture, view_state, &mut output);
     });
 
-    // Status bar - bottom panel (after console, but CentralPanel must be last!)
-    // Note: In egui, CentralPanel must be added last. Status bar will be on top of CentralPanel
-    // if we add it after. For now, we'll skip the status bar or add it as part of the bottom panel.
-    
     output
+}
+
+/// Draw the viewport image, capture camera input, and float the toolbar.
+fn draw_viewport(
+    ui: &mut Ui,
+    viewport_texture: Option<TextureId>,
+    view_state: ViewportViewState,
+    output: &mut ShellOutput,
+) {
+    let rect = ui.available_rect_before_wrap();
+    let (allocated, response) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
+    output.viewport_rect = Some(allocated);
+
+    match viewport_texture {
+        Some(texture_id) => {
+            let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+            ui.painter().image(texture_id, allocated, uv, Color32::WHITE);
+        }
+        None => {
+            ui.vertical_centered(|ui| {
+                ui.add_space(50.0);
+                ui.heading("3D Viewport");
+                ui.label("No viewport texture yet.");
+            });
+        }
+    }
+
+    if response.dragged() {
+        let delta = response.drag_delta();
+        let shift = ui.input(|i| i.modifiers.shift);
+        let pan = shift
+            || response.dragged_by(egui::PointerButton::Middle)
+            || response.dragged_by(egui::PointerButton::Secondary);
+        if pan {
+            output.pan_delta = delta;
+        } else {
+            output.orbit_delta = delta;
+        }
+    }
+
+    if response.hovered() {
+        output.scroll_delta = ui.input(|i| i.smooth_scroll_delta.y);
+    }
+
+    if response.clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let size = allocated.size();
+            if size.x > 0.0 && size.y > 0.0 {
+                output.viewport_click = Some(egui::vec2(
+                    (pos.x - allocated.min.x) / size.x,
+                    (pos.y - allocated.min.y) / size.y,
+                ));
+            }
+        }
+    }
+
+    draw_viewport_toolbar(ui, allocated, view_state, output);
+}
+
+/// Floating toolbar pinned to the viewport's top-left corner.
+fn draw_viewport_toolbar(
+    ui: &mut Ui,
+    viewport_rect: Rect,
+    view_state: ViewportViewState,
+    output: &mut ShellOutput,
+) {
+    egui::Area::new(egui::Id::new("viewport_toolbar"))
+        .fixed_pos(viewport_rect.min + egui::vec2(8.0, 8.0))
+        .show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                let mut cmd = |c: ViewportCommand, label: &str, ui: &mut Ui| {
+                    if ui.small_button(label).clicked() {
+                        output.viewport_command = Some(c);
+                    }
+                };
+                cmd(ViewportCommand::PresetIsometric, "Iso", ui);
+                cmd(ViewportCommand::PresetTop, "Top", ui);
+                cmd(ViewportCommand::PresetFront, "Front", ui);
+                cmd(ViewportCommand::PresetRight, "Right", ui);
+                ui.separator();
+                cmd(ViewportCommand::Fit, "Fit", ui);
+                cmd(
+                    ViewportCommand::ToggleProjection,
+                    if view_state.orthographic { "Persp" } else { "Ortho" },
+                    ui,
+                );
+                cmd(
+                    ViewportCommand::ToggleGrid,
+                    if view_state.grid_visible { "Grid On" } else { "Grid Off" },
+                    ui,
+                );
+                cmd(
+                    ViewportCommand::ToggleAxes,
+                    if view_state.axes_visible { "Axes On" } else { "Axes Off" },
+                    ui,
+                );
+            });
+        });
 }
 
 /// Draw the menu bar.
 pub fn draw_menu_bar(ui: &mut Ui, ui_state: &mut UiState, project: &Project) -> MenuAction {
     let mut action = MenuAction::None;
-    
+
     MenuBar::new().ui(ui, |ui| {
-        // File menu
         ui.menu_button("File", |ui| {
             if ui.button("New Project").clicked() {
                 action = MenuAction::NewProject;
@@ -152,7 +320,6 @@ pub fn draw_menu_bar(ui: &mut Ui, ui_state: &mut UiState, project: &Project) -> 
             }
         });
 
-        // Edit menu
         ui.menu_button("Edit", |ui| {
             if ui.button("Settings…").clicked() {
                 ui_state.settings_open = true;
@@ -160,21 +327,17 @@ pub fn draw_menu_bar(ui: &mut Ui, ui_state: &mut UiState, project: &Project) -> 
             }
         });
 
-        // View menu
         ui.menu_button("View", |ui| {
-            if ui.button("Toggle Theme").clicked() {
-                // Handled in settings window
+            if ui.button("Reset Layout").clicked() {
+                action = MenuAction::ResetLayout;
                 ui.close();
             }
         });
 
-        // Project name
         ui.add_space(20.0);
         ui.label(&project.name);
-        
-        // Dirty indicator
         if ui_state.project_dirty {
-            ui.colored_label(ui.visuals().warn_fg_color, "●");
+            ui.colored_label(ui.visuals().warn_fg_color, "● unsaved");
         }
     });
 
@@ -182,15 +345,41 @@ pub fn draw_menu_bar(ui: &mut Ui, ui_state: &mut UiState, project: &Project) -> 
 }
 
 /// Draw the status bar.
-pub fn draw_status_bar(ui: &mut Ui, project: &Project) {
+pub fn draw_status_bar(ui: &mut Ui, project: &Project, status: &StatusInfo) {
     ui.horizontal(|ui| {
         ui.label(format!("Project: {}", project.name));
         ui.separator();
-        ui.label(format!("Mode: {}", project.appearance.mode.label()));
+        ui.label(format!("{} object{}", status.object_count, if status.object_count == 1 { "" } else { "s" }));
         ui.separator();
-        ui.label("Ready");
+        if status.selection_label.is_empty() {
+            ui.label("Nothing selected");
+        } else {
+            ui.label(format!("Selected: {}", status.selection_label));
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label("Engineer 0.1.0");
+            ui.weak("Engineer 0.1.0");
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_commands_map_to_indices() {
+        assert_eq!(ViewportCommand::PresetIsometric.preset(), Some(0));
+        assert_eq!(ViewportCommand::PresetTop.preset(), Some(1));
+        assert_eq!(ViewportCommand::PresetFront.preset(), Some(2));
+        assert_eq!(ViewportCommand::PresetRight.preset(), Some(3));
+        assert_eq!(ViewportCommand::Fit.preset(), None);
+        assert_eq!(ViewportCommand::ToggleGrid.preset(), None);
+    }
+
+    #[test]
+    fn default_view_state_shows_grid_and_axes_in_perspective() {
+        let state = ViewportViewState::default();
+        assert!(!state.orthographic);
+        assert!(state.grid_visible && state.axes_visible);
+    }
 }

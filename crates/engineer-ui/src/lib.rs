@@ -6,6 +6,10 @@ pub mod shell;
 pub mod theme;
 
 pub use layout::LayoutState;
-pub use shell::{draw_shell, draw_status_bar, draw_menu_bar, MenuAction, ShellOutput, UiState};
+pub use panels::console::{LogLevel, LogLine};
+pub use shell::{
+    MenuAction, ShellFrame, ShellOutput, StatusInfo, UiState, ViewportCommand,
+    ViewportViewState, draw_menu_bar, draw_shell, draw_status_bar,
+};
 pub use theme::{apply_theme, to_color32};
 pub use panels::settings::draw_settings;

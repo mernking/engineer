@@ -5,13 +5,19 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use engineer_core::{Project, ThemeMode, ThemeTokens};
-use engineer_scene::{ScenePlugin, ViewportTarget, spawn_scene_cameras};
-use engineer_ui::{draw_shell, draw_settings as ui_draw_settings, LayoutState, UiState, MenuAction};
+use engineer_scene::{
+    CameraPreset, OrbitCamera, ProjectionMode, ScenePlugin, SceneTheme, ViewportCamera,
+    ViewportSettings, ViewportTarget, spawn_scene_cameras,
+};
+use engineer_ui::{
+    LayoutState, LogLevel, LogLine, MenuAction, ShellFrame, StatusInfo, UiState, ViewportCommand,
+    ViewportViewState, draw_settings as ui_draw_settings, draw_shell,
+};
 
-use crate::bridge::ViewportBridge;
-use crate::persist::{load_layout, save_layout, load_project, save_project};
+use crate::bridge::{init_viewport_image, physical_size};
+use crate::persist::{load_layout, save_layout, save_project};
 
-/// The main application state.
+/// The main application state. Single owner of project + UI state (design D6).
 #[derive(Resource, Clone, Debug)]
 pub struct AppState {
     pub project: Project,
@@ -19,82 +25,18 @@ pub struct AppState {
     pub dirty: bool,
     pub tokens: ThemeTokens,
     pub ui_state: UiState,
-    pub selection: Option<Selection>,
     pub settings_open: bool,
     pub console_log: Vec<LogLine>,
+    /// Human-readable selection label for the status bar.
+    pub selection_label: String,
+    /// Set when a save needs a file dialog (M15 wires rfd).
+    pub save_requested: bool,
 }
 
-/// A log line for the console.
-#[derive(Clone, Debug)]
-pub struct LogLine {
-    pub level: LogLevel,
-    pub message: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LogLevel {
-    Info,
-    Warning,
-    Error,
-}
-
-/// What is currently selected in the viewport.
-#[derive(Clone, Debug)]
-pub enum Selection {
-    None,
-    Entity(Entity),
-}
-
-/// Plugin for the desktop application.
-pub struct DesktopPlugin;
-
-impl Plugin for DesktopPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<AppState>()
-            .add_plugins((
-                EguiPlugin::default(),
-                ScenePlugin,
-            ))
-            .add_systems(Startup, (setup, init_app_state))
-            .add_systems(
-                EguiPrimaryContextPass,
-                (
-                    ui_system,
-                    handle_menu_actions,
-                    handle_settings,
-                ).chain(),
-            )
-            .add_systems(Update, (
-                handle_file_operations,
-                persist_layout_on_change,
-            ));
+impl AppState {
+    pub fn log(&mut self, level: LogLevel, message: impl Into<String>) {
+        self.console_log.push(LogLine { level, message: message.into() });
     }
-}
-
-/// One-time setup for the application.
-fn setup(mut commands: Commands) {
-    // Spawn the two cameras and lights
-    spawn_scene_cameras(&mut commands);
-}
-
-/// Initialize app state from persisted data.
-fn init_app_state(
-    mut commands: Commands,
-    mut app_state: ResMut<AppState>,
-    mut images: ResMut<Assets<bevy::image::Image>>,
-) {
-    app_state.ui_state.layout = load_layout();
-    app_state.ui_state.layout = app_state.ui_state.layout.clone().clamp();
-    
-    // Create the viewport target
-    let viewport_target = engineer_scene::viewport::ViewportTarget::new(&mut images, UVec2::new(1280, 720));
-    commands.insert_resource(viewport_target);
-    
-    // Apply the theme
-    app_state.tokens = ThemeTokens::for_mode(
-        app_state.project.appearance.mode,
-        engineer_core::Rgba::from_hex(&app_state.project.appearance.accent_hex).unwrap(),
-    );
 }
 
 impl Default for AppState {
@@ -110,25 +52,67 @@ impl Default for AppState {
             dirty: false,
             tokens,
             ui_state: UiState::default(),
-            selection: None,
+            selection_label: String::new(),
             settings_open: false,
-            console_log: vec![],
+            console_log: vec![LogLine::info("Engineer started. Use File → Load Sample Robot after M15, or open a project.")],
+            save_requested: false,
         }
     }
 }
 
-/// Main UI system - draws the application shell.
+/// Plugin for the desktop application.
+pub struct DesktopPlugin;
+
+impl Plugin for DesktopPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<AppState>()
+            .add_plugins((EguiPlugin::default(), ScenePlugin))
+            .insert_resource(ClearColor(Color::BLACK))
+            .add_systems(
+                Startup,
+                (init_viewport_image, setup_cameras, init_app_state).chain(),
+            )
+            .add_systems(EguiPrimaryContextPass, ui_system)
+            .add_systems(Update, (handle_file_operations, persist_layout_on_change));
+    }
+}
+
+/// Spawn the window + viewport cameras once the viewport image exists.
+fn setup_cameras(mut commands: Commands, target: Res<ViewportTarget>) {
+    let handle = target
+        .image()
+        .cloned()
+        .expect("viewport image created by init_viewport_image");
+    spawn_scene_cameras(&mut commands, handle);
+}
+
+/// Initialize app state from persisted layout.
+fn init_app_state(mut app_state: ResMut<AppState>) {
+    app_state.ui_state.layout = load_layout().clamp();
+    app_state.tokens = ThemeTokens::for_mode(
+        app_state.project.appearance.mode,
+        engineer_core::Rgba::from_hex(&app_state.project.appearance.accent_hex).unwrap(),
+    );
+}
+
+/// Main UI system — draws the shell, applies its output, resizes the viewport.
+#[allow(clippy::too_many_arguments)]
 fn ui_system(
     mut contexts: EguiContexts,
     mut app_state: ResMut<AppState>,
-    viewport_target: Res<ViewportTarget>,
-    mut bridge: ViewportBridge,
+    mut images: ResMut<Assets<bevy::image::Image>>,
+    mut target: ResMut<ViewportTarget>,
+    mut scene_theme: ResMut<SceneTheme>,
+    mut viewport_settings: ResMut<ViewportSettings>,
+    mut orbit_cameras: Query<&mut OrbitCamera, With<ViewportCamera>>,
+    mut viewport_cameras: Query<&mut Camera, With<ViewportCamera>>,
+    mut exit: bevy::ecs::message::MessageWriter<AppExit>,
 ) {
-    let Ok(ctx) = contexts.ctx_mut() else {
-        return;
-    };
-    
-    // Create root UI for panels
+    // Texture id must be fetched before ctx_mut() (borrow rules in bevy_egui).
+    let viewport_texture = target.image().and_then(|h| contexts.image_id(h));
+
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+
     let mut root_ui = egui::Ui::new(
         ctx.clone(),
         egui::Id::new("root"),
@@ -136,85 +120,124 @@ fn ui_system(
             .layer_id(egui::LayerId::background())
             .max_rect(ctx.viewport_rect()),
     );
-    
-    // Prepare viewport texture
-    let viewport_size = viewport_target.size();
-    let viewport_texture_id = bridge.prepare(viewport_size);
-    
-    // Apply theme
+
     engineer_ui::apply_theme(ctx, &app_state.tokens);
-    
-    // Draw the shell (panels, menu bar, etc.)
-    let project = app_state.project.clone();
-    let tokens = app_state.tokens;
-    let output = draw_shell(&mut root_ui, &mut app_state.ui_state, &project, &tokens);
-    
-    // Handle menu actions
+
+    // Keep the 3D scene colours in step with the interface tokens.
+    let wanted_theme = SceneTheme::from_tokens(&app_state.tokens);
+    if *scene_theme != wanted_theme {
+        *scene_theme = wanted_theme;
+    }
+    for mut camera in &mut viewport_cameras {
+        camera.clear_color = ClearColorConfig::Custom(scene_theme.background);
+    }
+
+    let view_state = ViewportViewState {
+        orthographic: orbit_cameras
+            .iter()
+            .next()
+            .map(|c| c.projection == ProjectionMode::Orthographic)
+            .unwrap_or(false),
+        grid_visible: viewport_settings.grid_visible,
+        axes_visible: viewport_settings.axes_visible,
+    };
+
+    let status = StatusInfo {
+        object_count: 0,
+        selection_label: app_state.selection_label.clone(),
+    };
+    let output = {
+        let project = app_state.project.clone();
+        let tokens = app_state.tokens;
+        let log_lines = app_state.console_log.clone();
+        let frame = ShellFrame {
+            project: &project,
+            tokens: &tokens,
+            viewport_texture,
+            view_state,
+            log_lines: &log_lines,
+            status,
+        };
+        draw_shell(&mut root_ui, &mut app_state.ui_state, frame)
+    };
+
+    // --- apply shell output ---------------------------------------------
     match output.menu {
         MenuAction::NewProject => {
-            app_state.project = engineer_core::Project::new_empty("Untitled");
+            app_state.project = Project::new_empty("Untitled");
             app_state.project_path = None;
             app_state.dirty = true;
+            app_state.selection_label.clear();
+            app_state.log(LogLevel::Info, "New empty project created.");
         }
-        MenuAction::OpenProject => {
-            // Handled in handle_file_operations
-        }
-        MenuAction::SaveProject => {
-            app_state.dirty = true; // Trigger save
-        }
-        MenuAction::SaveProjectAs => {
-            // Handled in handle_file_operations
-        }
+        MenuAction::OpenProject => app_state.log(LogLevel::Warning, "Open Project arrives with rfd dialogs in M15."),
+        MenuAction::SaveProject => app_state.save_requested = true,
+        MenuAction::SaveProjectAs => app_state.save_requested = true,
         MenuAction::ResetLayout => {
             app_state.ui_state.layout = LayoutState::default().clamp();
+            app_state.log(LogLevel::Info, "Layout reset to defaults.");
         }
-        MenuAction::LoadSampleRobot => {
-            // TODO: Load sample robot in M15
-        }
+        MenuAction::LoadSampleRobot => app_state.log(LogLevel::Warning, "Sample robot arrives in M15."),
         MenuAction::Quit => {
-            std::process::exit(0);
+            exit.write(AppExit::Success);
         }
         MenuAction::None => {}
     }
-    
-    app_state.settings_open = output.settings_open;
-    
-    // Draw the viewport texture in the central panel area
-    draw_viewport(ctx, viewport_texture_id, viewport_size);
-    
-    // Draw settings window if open
+    app_state.settings_open = output.settings_open || app_state.settings_open;
+
+    // Camera input from the viewport.
+    if let Ok(mut orbit) = orbit_cameras.single_mut() {
+        if output.orbit_delta != egui::Vec2::ZERO {
+            orbit.orbit(-output.orbit_delta.x * 0.005, -output.orbit_delta.y * 0.005);
+        }
+        if output.pan_delta != egui::Vec2::ZERO {
+            orbit.pan(Vec2::new(output.pan_delta.x, output.pan_delta.y));
+        }
+        if output.scroll_delta != 0.0 {
+            orbit.zoom((-output.scroll_delta * 0.0012).exp());
+        }
+        if let Some(command) = output.viewport_command {
+            apply_viewport_command(&mut orbit, &mut viewport_settings, command);
+        }
+    }
+
+    // Resize the render target to the panel (physical pixels).
+    if let Some(rect) = output.viewport_rect {
+        let physical = physical_size(Vec2::new(rect.width(), rect.height()), ctx.pixels_per_point());
+        target.ensure_size(&mut images, physical);
+    }
+
     if app_state.settings_open {
-        draw_settings(ctx, &mut app_state);
+        draw_settings_window(ctx, &mut app_state);
     }
 }
 
-/// Draw the viewport texture as an image in the central area.
-fn draw_viewport(ctx: &egui::Context, texture_id: egui::TextureId, size: UVec2) {
-    // Use a CentralPanel to show the viewport
-    // We need to create a root UI first
-    let mut root_ui = egui::Ui::new(
-        ctx.clone(),
-        egui::Id::new("viewport_overlay"),
-        egui::UiBuilder::new()
-            .layer_id(egui::LayerId::background())
-            .max_rect(ctx.viewport_rect()),
-    );
-    
-    egui::CentralPanel::default().show(&mut root_ui, |ui| {
-        let rect = ui.available_rect_before_wrap();
-        let image = egui::Image::new((texture_id, egui::vec2(rect.width(), rect.height())))
-            .fit_to_exact_size(egui::vec2(rect.width(), rect.height()));
-        ui.add(image);
-    });
+fn apply_viewport_command(
+    orbit: &mut OrbitCamera,
+    settings: &mut ViewportSettings,
+    command: ViewportCommand,
+) {
+    match command {
+        ViewportCommand::ToggleProjection => orbit.projection = orbit.projection.toggled(),
+        ViewportCommand::ToggleGrid => settings.grid_visible = !settings.grid_visible,
+        ViewportCommand::ToggleAxes => settings.axes_visible = !settings.axes_visible,
+        ViewportCommand::Fit => orbit.frame(Vec3::ZERO, 2.0),
+        _ => {
+            if let Some(index) = command.preset() {
+                orbit.set_preset(CameraPreset::ALL[index.min(3)]);
+            }
+        }
+    }
 }
 
 /// Draw the settings window.
-fn draw_settings(ctx: &egui::Context, app_state: &mut AppState) {
+fn draw_settings_window(ctx: &egui::Context, app_state: &mut AppState) {
     let mut mode = app_state.project.appearance.mode;
     let mut accent_hex = app_state.project.appearance.accent_hex.clone();
     let mut tokens = app_state.tokens;
-    
+
     egui::Window::new("Settings")
+        .id(egui::Id::new("settings_window"))
         .open(&mut app_state.settings_open)
         .resizable(false)
         .show(ctx, |ui| {
@@ -227,55 +250,33 @@ fn draw_settings(ctx: &egui::Context, app_state: &mut AppState) {
         });
 }
 
-/// Handle file operations (open, save, save as).
-fn handle_file_operations(
-    mut app_state: ResMut<AppState>,
-    mut contexts: EguiContexts,
-) {
-    let Ok(_ctx) = contexts.ctx_mut() else {
+/// Save when requested and a path is known; dialog flow lands in M15.
+fn handle_file_operations(mut app_state: ResMut<AppState>) {
+    if !app_state.save_requested {
         return;
-    };
-    
-    // TODO: Implement file dialogs using rfd
-    // For now, just log
-    if app_state.dirty && app_state.project_path.is_some() {
-        if let Err(e) = save_project(&app_state.project, app_state.project_path.as_ref().unwrap()) {
-            app_state.console_log.push(LogLine {
-                level: LogLevel::Error,
-                message: format!("Failed to save project: {}", e),
-            });
-        } else {
-            app_state.dirty = false;
-            app_state.console_log.push(LogLine {
-                level: LogLevel::Info,
-                message: "Project saved".to_string(),
-            });
-        }
+    }
+    app_state.save_requested = false;
+    let path = app_state.project_path.clone();
+    match path {
+        Some(path) => match save_project(&app_state.project, &path) {
+            Ok(()) => {
+                app_state.dirty = false;
+                app_state.log(LogLevel::Info, format!("Saved project to {}", path.display()));
+            }
+            Err(e) => app_state.log(LogLevel::Error, format!("Could not save project: {e}")),
+        },
+        None => app_state.log(LogLevel::Warning, "Save As arrives with file dialogs in M15."),
     }
 }
 
-/// Handle menu actions that need file dialogs.
-fn handle_menu_actions(
-    mut app_state: ResMut<AppState>,
-    mut contexts: EguiContexts,
-) {
-    // File dialogs will be handled here
-    let Ok(_ctx) = contexts.ctx_mut() else {
-        return;
-    };
-}
-
-/// Handle settings changes.
-fn handle_settings(
-    mut app_state: ResMut<AppState>,
-) {
-    // Settings are applied in draw_settings_window
-}
-
-/// Persist layout when it changes.
+/// Persist layout only when it changed.
 fn persist_layout_on_change(
     app_state: Res<AppState>,
+    mut last_saved: Local<Option<LayoutState>>,
 ) {
-    // Save layout every frame for simplicity (could be optimized)
-    save_layout(&app_state.ui_state.layout);
+    let layout = app_state.ui_state.layout.clone();
+    if last_saved.as_ref() != Some(&layout) {
+        save_layout(&layout);
+        *last_saved = Some(layout);
+    }
 }

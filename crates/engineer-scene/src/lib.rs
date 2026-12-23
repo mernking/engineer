@@ -10,6 +10,7 @@ pub mod theme;
 pub mod viewport;
 
 use bevy::prelude::*;
+use bevy::camera::RenderTarget;
 
 pub use camera::{CameraPreset, OrbitCamera, ProjectionMode, WORLD_UP};
 pub use theme::{SceneTheme, ViewportSettings, to_color};
@@ -69,7 +70,10 @@ pub fn sync_camera(
 }
 
 /// Spawn the two cameras and a light. Called once from the desktop startup.
-pub fn spawn_scene_cameras(commands: &mut Commands) {
+pub fn spawn_scene_cameras(
+    commands: &mut Commands,
+    viewport_image: Handle<Image>,
+) {
     // The window camera exists so egui has something to draw on. It sees no
     // 3D geometry: the viewport camera draws all of it into the texture.
     commands.spawn((
@@ -96,6 +100,8 @@ pub fn spawn_scene_cameras(commands: &mut Commands) {
         // Camera3d defaults to 4x MSAA. On integrated graphics that is the
         // difference between 60 and 20 fps, and the viewport is mostly lines.
         Msaa::Off,
+        // Render to the viewport image
+        RenderTarget::Image(viewport_image.into()),
         orbit,
         orbit.transform(),
         orbit.projection_for(16.0 / 9.0),

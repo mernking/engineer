@@ -24,9 +24,11 @@ The viewport image format is `Bgra8UnormSrgb` with usages
 (logical × pixels_per_point). `ImageRenderTarget.scale_factor = 1.0` because
 the image is already in physical pixels.
 
-On resize: drop the old egui texture ID (`EguiUserTextures::remove_image`),
-recreate the Bevy image, add new handle (`EguiUserTextures::add_image` with
-`EguiTextureHandle::Strong`). Never leak texture IDs.
+On resize: the image is resized **in place** (`Image::resize` on the existing
+asset). The handle never changes, so the camera's render target and the egui
+texture registration (done once, `EguiTextureHandle::Strong`) stay valid and
+no texture IDs can leak. This supersedes the original recreate-and-re-register
+approach, which needed camera retargeting on every panel resize.
 
 MSAA is explicitly disabled on the viewport camera (`Msaa::Off`) because
 `Camera3d` defaults to 4× which kills performance on integrated graphics.
@@ -50,4 +52,4 @@ parallel path — we pick one and delete the other.
   `ViewportTarget` resource and camera; `engineer-ui` displays the texture in
   the central panel.
 - Physical pixel sizing ensures crisp rendering on HiDPI displays.
-- Texture recreation on resize is explicit and tested.
+- In-place resize keeps one handle for camera target + egui texture; tested.
