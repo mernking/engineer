@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::robot::Robot;
 use crate::theme::{DEFAULT_ACCENT_HEX, ThemeMode};
 
 /// Bumped only for a breaking change to the document.
@@ -31,11 +32,14 @@ impl Default for Appearance {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub schema_version: u32,
     pub name: String,
     pub appearance: Appearance,
+    /// Robots in the world. Defaulted so projects saved before M15 load.
+    #[serde(default)]
+    pub robots: Vec<Robot>,
 }
 
 #[derive(Debug)]
@@ -82,6 +86,7 @@ impl Project {
             schema_version: SCHEMA_VERSION,
             name: name.into(),
             appearance: Appearance::default(),
+            robots: Vec::new(),
         }
     }
 
@@ -147,5 +152,32 @@ mod tests {
         let json = Project::new_empty("arm").to_json().unwrap();
         assert!(json.contains("\"schema_version\": 1"));
         assert!(json.contains("\"name\": \"arm\""));
+    }
+
+    #[test]
+    fn projects_saved_before_robots_existed_still_load() {
+        let legacy = r##"{"schema_version": 1, "name": "old", "appearance": {"mode": "light", "accent_hex": "#22c55e"}}"##;
+        let project = Project::from_json(legacy).expect("legacy project loads");
+        assert!(project.robots.is_empty());
+        assert_eq!(project.appearance.accent_hex, "#22c55e");
+    }
+
+    #[test]
+    fn a_project_with_a_robot_round_trips() {
+        use crate::robot::{Geom, Link, Visual};
+        let mut project = Project::new_empty("with robot");
+        project.robots.push(Robot {
+            name: "arm".into(),
+            links: vec![Link {
+                name: "base".into(),
+                visuals: vec![Visual::new(Geom::Box { size: [1.0, 1.0, 1.0] })],
+                collision: None,
+                inertial: None,
+            }],
+            joints: vec![],
+        });
+        let json = project.to_json().unwrap();
+        let back = Project::from_json(&json).unwrap();
+        assert_eq!(project, back);
     }
 }
