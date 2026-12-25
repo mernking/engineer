@@ -75,7 +75,7 @@ fn draw_selection(
             Some(joint) => {
                 ui.label(format!("Joint: {}", joint.name));
                 ui.label(format!("Type: {}", joint.kind.label()));
-                ui.label(format!("{} → {}", joint.parent, joint.child));
+                ui.label(format!("{} -> {}", joint.parent, joint.child));
                 ui.label(format!(
                     "Axis: {:.2}, {:.2}, {:.2}",
                     joint.axis[0], joint.axis[1], joint.axis[2]

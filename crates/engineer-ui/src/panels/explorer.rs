@@ -18,7 +18,7 @@ pub fn draw_explorer(ui: &mut Ui, project: &Project, selection: &SelectionView) 
 
             if project.robots.is_empty() {
                 ui.label("No robots yet.");
-                ui.weak("Use File → Open URDF… or File → Load Sample Robot.");
+                ui.weak("Use File > Open URDF... or File > Load Sample Robot.");
                 return;
             }
 

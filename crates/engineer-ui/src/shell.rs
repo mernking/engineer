@@ -396,7 +396,7 @@ pub fn draw_menu_bar(ui: &mut Ui, ui_state: &mut UiState, project: &Project) -> 
         ui.add_space(20.0);
         ui.label(&project.name);
         if ui_state.project_dirty {
-            ui.colored_label(ui.visuals().warn_fg_color, "● unsaved");
+            ui.weak("(unsaved changes)");
         }
     });
 

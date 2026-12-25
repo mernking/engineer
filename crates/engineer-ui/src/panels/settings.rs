@@ -1,6 +1,6 @@
 //! Settings window - appearance and application settings.
 
-use egui::{Ui, Color32, Grid, RichText};
+use egui::{Ui, Color32, Grid};
 use engineer_core::{Rgba, ThemeMode, ThemeTokens, DEFAULT_ACCENT_HEX};
 
 /// Draw the Settings window.
@@ -75,7 +75,7 @@ pub fn draw_settings(ui: &mut Ui, tokens: &mut ThemeTokens, mode: &mut ThemeMode
             // Contrast warning
             if let Some(warning) = tokens.accent_warning() {
                 ui.label("");
-                ui.colored_label(Color32::YELLOW, RichText::new("⚠ ").size(14.0));
+                ui.colored_label(ui.visuals().warn_fg_color, "Warning:");
                 ui.label(warning);
                 ui.end_row();
             }
