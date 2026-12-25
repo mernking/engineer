@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::robot::Robot;
 use crate::theme::{DEFAULT_ACCENT_HEX, ThemeMode};
+use crate::timeline::Timeline;
 
 /// Bumped only for a breaking change to the document.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -40,6 +41,9 @@ pub struct Project {
     /// Robots in the world. Defaulted so projects saved before M15 load.
     #[serde(default)]
     pub robots: Vec<Robot>,
+    /// Joint animation keyframes. Defaulted for pre-M16 projects.
+    #[serde(default)]
+    pub timeline: Timeline,
 }
 
 #[derive(Debug)]
@@ -87,6 +91,7 @@ impl Project {
             name: name.into(),
             appearance: Appearance::default(),
             robots: Vec::new(),
+            timeline: Timeline::default(),
         }
     }
 

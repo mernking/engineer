@@ -10,6 +10,7 @@ pub mod project;
 pub mod raycast;
 pub mod robot;
 pub mod theme;
+pub mod timeline;
 pub mod urdf;
 
 pub use color::{Rgba, best_text_on, contrast_ratio, ensure_contrast};
@@ -24,4 +25,5 @@ pub use theme::{
     DEFAULT_ACCENT_HEX, SHAPE_CONTRAST_MIN, TEXT_CONTRAST_MIN, ThemeMode, ThemeTokens,
     resolve_mode,
 };
+pub use timeline::{Keyframe, Timeline};
 pub use urdf::{ImportError, ImportReport, import_file as import_urdf_file, import_str as import_urdf_str};
