@@ -33,10 +33,12 @@ pub fn apply_theme(ctx: &egui::Context, tokens: &ThemeTokens) {
     visuals.widgets.active.bg_stroke = stroke(tokens.accent);
     visuals.widgets.open.bg_stroke = stroke(tokens.accent);
 
-    // Selection
+    // Selection. The stroke doubles as the text colour for selected
+    // selectable labels in egui, so it must be a visible colour — never
+    // Stroke::NONE, which paints selected text transparent.
     visuals.selection = Selection {
         bg_fill: to_color32(tokens.selection),
-        stroke: Stroke::NONE,
+        stroke: Stroke::new(1.0, to_color32(tokens.text_primary)),
     };
     visuals.hyperlink_color = to_color32(tokens.accent);
 
@@ -95,5 +97,20 @@ mod tests {
         apply_theme(&ctx, &tokens);
         let style = ctx.style_of(egui::Theme::Dark);
         assert_eq!(style.visuals.panel_fill, to_color32(tokens.background_secondary));
+    }
+
+    #[test]
+    fn selected_text_stays_visible() {
+        // Regression: selection stroke was Stroke::NONE, which egui uses as
+        // the text colour for selected selectable labels (invisible text).
+        let ctx = egui::Context::default();
+        let tokens = ThemeTokens::for_mode(ThemeMode::Dark, Rgba::from_hex("#3b82f6").unwrap());
+        apply_theme(&ctx, &tokens);
+        let style = ctx.style_of(egui::Theme::Dark);
+        assert!(style.visuals.selection.stroke.width > 0.0);
+        assert_eq!(
+            style.visuals.selection.stroke.color,
+            to_color32(tokens.text_primary)
+        );
     }
 }
