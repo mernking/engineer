@@ -12,9 +12,9 @@ use egui::{
 };
 use engineer_core::{Project, ThemeTokens};
 
-use crate::layout::LayoutState;
+use crate::layout::{BottomTab, LayoutState};
 use crate::panels::console::LogLine;
-use crate::panels::{console, explorer, properties};
+use crate::panels::{console, explorer, properties, timeline};
 
 /// Actions that can come from the menu bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,6 +94,41 @@ impl SelectionView {
     }
 }
 
+/// One-shot commands from the timeline panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TimelineCommand {
+    TogglePlay,
+    Stop,
+    Scrub(f64),
+    AddKeyframe,
+    RemoveKeyframe(f64),
+    SetSpeed(f32),
+}
+
+/// Read-only timeline state for the timeline panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelineView {
+    pub time: f64,
+    pub duration: f64,
+    pub playing: bool,
+    pub keyframe_times: Vec<f64>,
+    pub speed: f32,
+    pub has_robots: bool,
+}
+
+impl Default for TimelineView {
+    fn default() -> Self {
+        Self {
+            time: 0.0,
+            duration: 0.0,
+            playing: false,
+            keyframe_times: Vec::new(),
+            speed: 1.0,
+            has_robots: false,
+        }
+    }
+}
+
 /// Status bar contents.
 #[derive(Clone, Debug, Default)]
 pub struct StatusInfo {
@@ -115,6 +150,7 @@ pub struct ShellFrame<'a> {
     pub joint_values: &'a HashMap<String, f32>,
     /// Joint keys whose sliders are locked.
     pub joint_locks: &'a HashSet<String>,
+    pub timeline: TimelineView,
 }
 
 /// Output from drawing the shell.
@@ -138,6 +174,7 @@ pub struct ShellOutput {
     pub joint_edit: Option<(String, f32)>,
     /// Joint key whose lock toggles.
     pub lock_toggle: Option<String>,
+    pub timeline_command: Option<TimelineCommand>,
 }
 
 /// Mutable UI state that persists across frames.
@@ -161,6 +198,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         selection,
         joint_values,
         joint_locks,
+        timeline: timeline_view,
     } = frame;
 
     // Menu bar — top edge.
@@ -183,7 +221,19 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.bottom_height)
             .size_range(120.0..=500.0)
             .show(root_ui, |ui| {
-                console::draw_console(ui, log_lines);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
+                    ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
+                });
+                ui.separator();
+                match ui_state.layout.bottom_tab {
+                    BottomTab::Console => console::draw_console(ui, log_lines),
+                    BottomTab::Timeline => {
+                        if let Some(cmd) = timeline::draw_timeline(ui, &timeline_view) {
+                            output.timeline_command = Some(cmd);
+                        }
+                    }
+                }
             });
         ui_state.layout.bottom_height = inner.response.rect.height();
     }

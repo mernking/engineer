@@ -1,8 +1,8 @@
 # Engineer — Status
 
-Last updated: 2026-12-24
-Current milestone: **M16 — Timeline** (next)
-State: M15 complete, M16 starting
+Last updated: 2026-12-25
+Current milestone: **M17 — IK + six-axis arm** (next)
+State: M16 complete, M17 starting
 
 ## Where we are
 
@@ -47,11 +47,10 @@ interface, keeping `docs/note.md` as the product specification.
 
 ## In progress
 
-M16 — Timeline and keyframes (see `docs/TASKS.md`).
+M17 — IK and the six-axis arm demo (see `docs/TASKS.md`).
 
 ## Next
 
-- M17 — IK and the six-axis arm demo.
 - M18 — UI completeness (density, monochrome intensity, viewport settings).
 
 ## Known risks

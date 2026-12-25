@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+/// Which tab the bottom panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BottomTab {
+    #[default]
+    Console,
+    Timeline,
+}
+
 /// Persisted layout state for the application shell.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayoutState {
@@ -15,6 +24,9 @@ pub struct LayoutState {
     pub right_open: bool,
     /// Whether the bottom panel is open.
     pub bottom_open: bool,
+    /// Active bottom-panel tab.
+    #[serde(default)]
+    pub bottom_tab: BottomTab,
 }
 
 impl Default for LayoutState {
@@ -26,6 +38,7 @@ impl Default for LayoutState {
             left_open: true,
             right_open: true,
             bottom_open: true,
+            bottom_tab: BottomTab::Console,
         }
     }
 }
@@ -67,6 +80,7 @@ mod tests {
             left_open: true,
             right_open: false,
             bottom_open: true,
+            bottom_tab: BottomTab::Timeline,
         };
         let json = serde_json::to_string(&state).unwrap();
         let back: LayoutState = serde_json::from_str(&json).unwrap();

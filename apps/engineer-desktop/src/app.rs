@@ -14,8 +14,9 @@ use engineer_scene::{
     scene_bounds, spawn_scene_cameras,
 };
 use engineer_ui::{
-    LayoutState, LogLevel, LogLine, MenuAction, SelectionView, ShellFrame, StatusInfo, UiState,
-    ViewportCommand, ViewportViewState, draw_settings as ui_draw_settings, draw_shell,
+    LayoutState, LogLevel, LogLine, MenuAction, SelectionView, ShellFrame, StatusInfo,
+    TimelineCommand, TimelineView, UiState, ViewportCommand, ViewportViewState,
+    draw_settings as ui_draw_settings, draw_shell,
 };
 
 use crate::bridge::{init_viewport_image, physical_size};
@@ -35,6 +36,10 @@ pub struct AppState {
     pub mesh_library: HashMap<String, MeshData>,
     /// Joint keys (`"{robot}/{joint}"`) whose sliders are locked.
     pub joint_locks: HashSet<String>,
+    /// Timeline playhead in seconds (UI state, not saved in the project).
+    pub timeline_time: f64,
+    pub timeline_playing: bool,
+    pub timeline_speed: f32,
 }
 
 impl AppState {
@@ -60,6 +65,9 @@ impl Default for AppState {
             console_log: vec![LogLine::info("Engineer started.")],
             mesh_library: HashMap::new(),
             joint_locks: HashSet::new(),
+            timeline_time: 0.0,
+            timeline_playing: false,
+            timeline_speed: 1.0,
         }
     }
 }
@@ -77,7 +85,7 @@ impl Plugin for DesktopPlugin {
                 (init_viewport_image, setup_cameras, init_app_state).chain(),
             )
             .add_systems(EguiPrimaryContextPass, ui_system)
-            .add_systems(Update, persist_layout_on_change);
+            .add_systems(Update, (persist_layout_on_change, playback_timeline));
     }
 }
 
@@ -274,6 +282,14 @@ fn ui_system(
             selection: selection_view.clone(),
             joint_values: &joint_values_res.0,
             joint_locks: &joint_locks,
+            timeline: TimelineView {
+                time: app_state.timeline_time,
+                duration: app_state.project.timeline.duration(),
+                playing: app_state.timeline_playing,
+                keyframe_times: app_state.project.timeline.times(),
+                speed: app_state.timeline_speed,
+                has_robots: !app_state.project.robots.is_empty(),
+            },
         };
         draw_shell(&mut root_ui, &mut app_state.ui_state, frame)
     };
@@ -291,6 +307,8 @@ fn ui_system(
             app_state.dirty = true;
             app_state.mesh_library.clear();
             app_state.joint_locks.clear();
+            app_state.timeline_time = 0.0;
+            app_state.timeline_playing = false;
             joint_values_res.0.clear();
             selection_res.clear();
             refresh_scene(&app_state, &mut scene_robots, &mut joint_values_res);
@@ -339,6 +357,9 @@ fn ui_system(
         if !app_state.joint_locks.remove(key) {
             app_state.joint_locks.insert(key.clone());
         }
+    }
+    if let Some(command) = output.timeline_command {
+        apply_timeline_command(command, &mut app_state, &mut joint_values_res);
     }
 
     // Viewport click → pick a link by ray-cast.
@@ -508,6 +529,8 @@ fn do_open_project(
         Ok((count, diagnostics)) => {
             values.0.clear();
             app_state.joint_locks.clear();
+            app_state.timeline_time = 0.0;
+            app_state.timeline_playing = false;
             selection.clear();
             for robot in &app_state.project.robots {
                 values.seed_robot(robot);
@@ -588,6 +611,102 @@ fn persist_layout_on_change(app_state: Res<AppState>, mut last_saved: Local<Opti
     }
 }
 
+/// Advance the playhead by `dt` seconds, wrapping at the end (looping preview).
+pub fn advance_time(time: f64, dt: f64, duration: f64) -> f64 {
+    if duration <= 0.0 {
+        return 0.0;
+    }
+    (time + dt).rem_euclid(duration)
+}
+
+/// Write the timeline sample at `time` into the joint values.
+pub fn apply_timeline_sample(
+    timeline: &engineer_core::Timeline,
+    time: f64,
+    values: &mut JointValues,
+) {
+    for (key, value) in timeline.sample(time) {
+        values.0.insert(key, value);
+    }
+}
+
+/// Advance playback and drive joint values from the timeline.
+fn playback_timeline(
+    time: Res<Time>,
+    mut app_state: ResMut<AppState>,
+    mut values: ResMut<JointValues>,
+) {
+    if !app_state.timeline_playing {
+        return;
+    }
+    let duration = app_state.project.timeline.duration();
+    if duration <= 0.0 {
+        app_state.timeline_playing = false;
+        return;
+    }
+    let dt = time.delta_secs_f64() * app_state.timeline_speed as f64;
+    app_state.timeline_time = advance_time(app_state.timeline_time, dt, duration);
+    let at = app_state.timeline_time;
+    apply_timeline_sample(&app_state.project.timeline, at, &mut values);
+}
+
+fn apply_timeline_command(
+    command: TimelineCommand,
+    app_state: &mut AppState,
+    values: &mut JointValues,
+) {
+    match command {
+        TimelineCommand::TogglePlay => {
+            if app_state.project.timeline.is_empty() {
+                app_state.log(
+                    LogLevel::Warning,
+                    "Nothing to play yet. Pose the joints and add a keyframe first.",
+                );
+            } else {
+                app_state.timeline_playing = !app_state.timeline_playing;
+            }
+        }
+        TimelineCommand::Stop => {
+            app_state.timeline_playing = false;
+            app_state.timeline_time = 0.0;
+            apply_timeline_sample(&app_state.project.timeline, 0.0, values);
+        }
+        TimelineCommand::Scrub(t) => {
+            let duration = app_state.project.timeline.duration();
+            app_state.timeline_time = t.clamp(0.0, duration.max(0.0));
+            let at = app_state.timeline_time;
+            apply_timeline_sample(&app_state.project.timeline, at, values);
+        }
+        TimelineCommand::AddKeyframe => {
+            let snapshot: HashMap<String, f32> = app_state
+                .project
+                .robots
+                .iter()
+                .flat_map(|robot| robot.movable_joints().into_iter().map(|j| (format!("{}/{}", robot.name, j.name), values.get(&robot.name, &j.name))))
+                .collect();
+            if snapshot.is_empty() {
+                app_state.log(LogLevel::Warning, "No movable joints to keyframe. Load a robot first.");
+            } else {
+                let at = app_state.timeline_time;
+                app_state.project.timeline.add(at, snapshot);
+                app_state.dirty = true;
+                app_state.log(LogLevel::Info, format!("Keyframe added at {at:.2}s."));
+            }
+        }
+        TimelineCommand::RemoveKeyframe(t) => {
+            if app_state.project.timeline.remove(t) {
+                app_state.dirty = true;
+                let at = app_state.timeline_time;
+                apply_timeline_sample(&app_state.project.timeline, at, values);
+                app_state.log(LogLevel::Info, format!("Keyframe at {t:.2}s removed."));
+            }
+        }
+        TimelineCommand::SetSpeed(speed) => {
+            app_state.timeline_speed = speed.clamp(0.1, 3.0);
+        }
+    }
+}
+
 /// Clamp a slider value through the named joint's own limits.
 fn clamp_joint_value(project: &Project, key: &str, value: f32) -> f32 {
     let Some((robot_name, joint_name)) = key.split_once('/') else { return value };
@@ -647,6 +766,23 @@ mod tests {
     fn the_sample_robot_is_bundled_and_findable() {
         let path = sample_robot_path().expect("sample_arm.urdf should exist in examples/");
         assert!(path.ends_with("sample_arm.urdf"));
+    }
+
+    #[test]
+    fn playhead_wraps_at_the_end() {
+        assert!((advance_time(1.8, 0.5, 2.0) - 0.3).abs() < 1e-9);
+        assert_eq!(advance_time(0.0, 0.25, 2.0), 0.25);
+        assert_eq!(advance_time(1.0, 0.5, 0.0), 0.0);
+    }
+
+    #[test]
+    fn sampling_writes_interpolated_joint_values() {
+        let mut timeline = engineer_core::Timeline::new();
+        timeline.add(0.0, HashMap::from([("arm/j1".to_string(), 0.0)]));
+        timeline.add(2.0, HashMap::from([("arm/j1".to_string(), 2.0)]));
+        let mut values = JointValues::default();
+        apply_timeline_sample(&timeline, 1.0, &mut values);
+        assert_eq!(values.get("arm", "j1"), 1.0);
     }
 
     #[test]

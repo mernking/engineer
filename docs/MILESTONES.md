@@ -139,3 +139,16 @@ Acceptance: app launches, loads robot.urdf, displays robot, sliders move joints.
 - Fixed: panels default open (LayoutState manual Default) + View-menu
   panel toggles; Settings menu now routes through a real menu action.
 - Tests: core 58, scene 21 (incl. headless FK spawn test), ui 9, desktop 9 = 97.
+
+## M16 — Timeline (done)
+- `engineer-core`: `Timeline`/`Keyframe` — sorted keyframes of joint-value
+  snapshots, replace-on-same-time, linear sampling (a joint missing on one
+  side holds its value). `Project.timeline` with serde default.
+- `engineer-ui`: bottom panel tabs (Console | Timeline); transport
+  (Play/Pause, Stop), playhead scrubber, speed slider, keyframe chips with
+  jump + remove, Add-keyframe-at-playhead.
+- `engineer-desktop`: looping playback drives `JointValues` from the
+  timeline sample each frame; scrub/stop apply samples immediately;
+  playhead/speed are UI state, keyframes save with the project.
+- Tests: timeline sampling/round-trip (core), playhead wrap + sample
+  application (desktop).

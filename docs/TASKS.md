@@ -61,11 +61,11 @@ UI (`engineer-ui` + desktop):
 - [x] Open URDF adds a robot to the world (multi-robot, unique names); project save/load keeps robots
 - [x] Commit per coherent step; update STATUS + MILESTONES
 
-## M16 — Timeline
+## M16 — Timeline (done, pending final test run at time of writing)
 
-- [ ] Keyframe model in core (time, joint values), serde round-trip
-- [ ] Timeline panel: scrub, play/pause, speed, add/remove keyframes
-- [ ] Playback interpolates joint values; FK follows
+- [x] Keyframe model in core (time, joint values), serde round-trip
+- [x] Timeline panel: scrub, play/pause, speed, add/remove keyframes
+- [x] Playback interpolates joint values; FK follows
 
 ## M17 — IK + six-axis arm
 
