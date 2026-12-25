@@ -107,6 +107,21 @@ impl SceneSelection {
     }
 }
 
+/// IK target in robot-local coordinates (the scene adds the robot offset).
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct IkTarget {
+    pub robot: String,
+    pub link: String,
+    pub position: Vec3,
+    pub active: bool,
+}
+
+impl IkTarget {
+    pub fn world_position(&self, offset: Vec3) -> Vec3 {
+        self.position + offset
+    }
+}
+
 /// Marks a link root entity; carries everything FK sync needs.
 #[derive(Component, Clone, Debug)]
 pub struct LinkNode {
@@ -137,9 +152,90 @@ impl Plugin for RobotScenePlugin {
         app.init_resource::<SceneRobots>()
             .init_resource::<JointValues>()
             .init_resource::<SceneSelection>()
+            .init_resource::<IkTarget>()
             .init_resource::<RobotAssets>()
-            .add_systems(Update, sync_robot_scene);
+            .add_systems(Update, (sync_robot_scene, sync_ik_gizmo, draw_ik_line));
     }
+}
+
+/// Marker for the IK target gizmo sphere.
+#[derive(Component)]
+struct IkGizmoMarker;
+
+/// Spawn/move/despawn the IK target sphere.
+#[allow(clippy::too_many_arguments)]
+fn sync_ik_gizmo(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    target: Res<IkTarget>,
+    theme: Res<SceneTheme>,
+    nodes: Query<&LinkNode>,
+    mut gizmos: Query<(Entity, &mut Transform), With<IkGizmoMarker>>,
+) {
+    if !target.active {
+        for (entity, _) in &gizmos {
+            commands.entity(entity).despawn();
+        }
+        return;
+    }
+    let offset = nodes
+        .iter()
+        .find(|n| n.robot == target.robot)
+        .map(|n| n.offset)
+        .unwrap_or(Vec3::ZERO);
+    let world = target.world_position(offset);
+
+    if let Ok((_, mut transform)) = gizmos.single_mut() {
+        transform.translation = world;
+        return;
+    }
+    let mesh = meshes.add(Mesh::from(bevy::shape::Sphere::new(0.035)));
+    let material = materials.add(StandardMaterial {
+        base_color: theme.accent,
+        emissive: theme.accent.into(),
+        emissive_exposure_weight: 1.0,
+        perceptual_roughness: 0.4,
+        ..default()
+    });
+    commands.spawn((
+        IkGizmoMarker,
+        Mesh3d(mesh),
+        MeshMaterial3d(material),
+        Transform::from_translation(world),
+        Visibility::default(),
+    ));
+}
+
+/// Draw the line from the end link to the IK target.
+fn draw_ik_line(
+    mut gizmos: Option<Gizmos>,
+    target: Res<IkTarget>,
+    robots: Res<SceneRobots>,
+    values: Res<JointValues>,
+    theme: Res<SceneTheme>,
+    nodes: Query<&LinkNode>,
+) {
+    let Some(mut gizmos) = gizmos.take() else { return };
+    if !target.active {
+        return;
+    }
+    let Some(robot) = robots.robots.iter().find(|r| r.name == target.robot) else {
+        return;
+    };
+    let Ok(transforms) =
+        engineer_core::forward_kinematics(robot, &values.for_robot(&robot.name))
+    else {
+        return;
+    };
+    let Some(end) = transforms.get(&target.link) else { return };
+    let offset = nodes
+        .iter()
+        .find(|n| n.robot == target.robot)
+        .map(|n| n.offset)
+        .unwrap_or(Vec3::ZERO);
+    let from = end.transform_point3(Vec3::ZERO) + offset;
+    gizmos.line(from, target.world_position(offset), theme.accent);
 }
 
 fn default_material_color(visual_color: &Option<[u8; 4]>) -> Color {

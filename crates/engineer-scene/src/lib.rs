@@ -15,8 +15,8 @@ use bevy::camera::RenderTarget;
 
 pub use camera::{CameraPreset, OrbitCamera, ProjectionMode, WORLD_UP};
 pub use robot::{
-    JointValues, LinkMaterials, LinkNode, RobotScenePlugin, SceneRobots, SceneSelection,
-    robot_offsets, scene_bounds,
+    IkTarget, JointValues, LinkMaterials, LinkNode, RobotScenePlugin, SceneRobots,
+    SceneSelection, robot_offsets, scene_bounds,
 };
 pub use theme::{SceneTheme, ViewportSettings, to_color};
 pub use viewport::ViewportTarget;

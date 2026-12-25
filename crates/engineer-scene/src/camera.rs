@@ -159,11 +159,9 @@ impl OrbitCamera {
         self.distance = (radius * 2.8).clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
 
-    /// Picking ray through a viewport-relative point.
-    ///
-    /// `ndc` is (0..1, 0..1), x left→right, y top→bottom (egui convention).
-    /// Returns (origin, normalised direction).
-    pub fn ray(&self, ndc: Vec2, aspect: f32) -> (Vec3, Vec3) {
+    /// Right and up vectors of the view, for screen-space manipulation
+    /// (picking rays, gizmo dragging, panning).
+    pub fn screen_axes(&self) -> (Vec3, Vec3) {
         let forward = (self.target - self.eye()).normalize_or_zero();
         let mut right = forward.cross(WORLD_UP);
         if right.length_squared() < 1e-8 {
@@ -171,6 +169,16 @@ impl OrbitCamera {
         }
         let right = right.normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
+        (right, up)
+    }
+
+    /// Picking ray through a viewport-relative point.
+    ///
+    /// `ndc` is (0..1, 0..1), x left→right, y top→bottom (egui convention).
+    /// Returns (origin, normalised direction).
+    pub fn ray(&self, ndc: Vec2, aspect: f32) -> (Vec3, Vec3) {
+        let forward = (self.target - self.eye()).normalize_or_zero();
+        let (right, up) = self.screen_axes();
         let sx = ndc.x * 2.0 - 1.0;
         let sy = 1.0 - ndc.y * 2.0;
         match self.projection {

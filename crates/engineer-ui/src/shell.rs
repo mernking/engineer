@@ -129,6 +129,29 @@ impl Default for TimelineView {
     }
 }
 
+/// One-shot commands from the IK section.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IkCommand {
+    SetEnabled(bool),
+    SetLink(String),
+    SetTarget([f32; 3]),
+    Solve,
+}
+
+/// Read-only IK state for the properties panel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct IkView {
+    pub enabled: bool,
+    pub robot: String,
+    /// Link names of the IK robot to choose the target link from.
+    pub links: Vec<String>,
+    pub link: String,
+    /// Target position in robot-local coordinates, metres.
+    pub target: [f32; 3],
+    pub residual: Option<f32>,
+    pub converged: bool,
+}
+
 /// Status bar contents.
 #[derive(Clone, Debug, Default)]
 pub struct StatusInfo {
@@ -151,6 +174,7 @@ pub struct ShellFrame<'a> {
     /// Joint keys whose sliders are locked.
     pub joint_locks: &'a HashSet<String>,
     pub timeline: TimelineView,
+    pub ik: IkView,
 }
 
 /// Output from drawing the shell.
@@ -175,6 +199,11 @@ pub struct ShellOutput {
     /// Joint key whose lock toggles.
     pub lock_toggle: Option<String>,
     pub timeline_command: Option<TimelineCommand>,
+    /// Alt+drag delta for moving the IK target gizmo on its view plane.
+    pub alt_drag_delta: egui::Vec2,
+    /// True on the frame an Alt+drag ends (solve-on-release trigger).
+    pub alt_drag_ended: bool,
+    pub ik_command: Option<IkCommand>,
 }
 
 /// Mutable UI state that persists across frames.
@@ -199,6 +228,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         joint_values,
         joint_locks,
         timeline: timeline_view,
+        ik: ik_view,
     } = frame;
 
     // Menu bar — top edge.
@@ -259,9 +289,17 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.right_width)
             .size_range(240.0..=600.0)
             .show(root_ui, |ui| {
-                let props = properties::draw_properties(ui, project, &selection, joint_values, joint_locks);
+                let props = properties::draw_properties(
+                    ui,
+                    project,
+                    &selection,
+                    joint_values,
+                    joint_locks,
+                    &ik_view,
+                );
                 output.joint_edit = props.joint_edit;
                 output.lock_toggle = props.lock_toggle;
+                output.ik_command = props.ik_command;
             });
         ui_state.layout.right_width = inner.response.rect.width();
     }
@@ -302,14 +340,20 @@ fn draw_viewport(
     if response.dragged() {
         let delta = response.drag_delta();
         let shift = ui.input(|i| i.modifiers.shift);
+        let alt = ui.input(|i| i.modifiers.alt);
         let pan = shift
             || response.dragged_by(egui::PointerButton::Middle)
             || response.dragged_by(egui::PointerButton::Secondary);
-        if pan {
+        if alt {
+            output.alt_drag_delta = delta;
+        } else if pan {
             output.pan_delta = delta;
         } else {
             output.orbit_delta = delta;
         }
+    }
+    if response.drag_stopped() && ui.input(|i| i.modifiers.alt) {
+        output.alt_drag_ended = true;
     }
 
     if response.hovered() {

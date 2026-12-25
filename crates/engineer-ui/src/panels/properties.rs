@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use egui::{ScrollArea, Slider, Ui};
 use engineer_core::{Project, Robot};
 
-use crate::shell::SelectionView;
+use crate::shell::{IkCommand, IkView, SelectionView};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PropertiesOutput {
@@ -17,6 +17,7 @@ pub struct PropertiesOutput {
     pub joint_edit: Option<(String, f32)>,
     /// Joint key whose lock state toggles.
     pub lock_toggle: Option<String>,
+    pub ik_command: Option<IkCommand>,
 }
 
 /// Draw the Properties panel.
@@ -26,6 +27,7 @@ pub fn draw_properties(
     selection: &SelectionView,
     joint_values: &HashMap<String, f32>,
     locks: &HashSet<String>,
+    ik: &IkView,
 ) -> PropertiesOutput {
     let mut output = PropertiesOutput::default();
 
@@ -42,6 +44,11 @@ pub fn draw_properties(
             ui.separator();
             ui.heading("Joint control");
             draw_joint_sliders(ui, project, joint_values, locks, &mut output);
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.heading("Inverse kinematics");
+            output.ik_command = draw_ik_section(ui, ik);
         });
 
     output
@@ -136,6 +143,72 @@ fn draw_selection(
             ui.label(format!("World position: {:.3}, {:.3}, {:.3} m", p.x, p.y, p.z));
         }
     }
+}
+
+fn draw_ik_section(ui: &mut Ui, ik: &IkView) -> Option<IkCommand> {
+    let mut command: Option<IkCommand> = None;
+    let has_robot = !ik.robot.is_empty();
+
+    let mut enabled = ik.enabled;
+    if ui
+        .add_enabled(has_robot, egui::Checkbox::new(&mut enabled, "Show target"))
+        .changed()
+    {
+        command = Some(IkCommand::SetEnabled(enabled));
+    }
+    if !has_robot {
+        ui.weak("Load a robot to use IK.");
+        return command;
+    }
+
+    ui.horizontal(|ui| {
+        ui.label("Target link");
+        egui::ComboBox::from_id_salt("ik_link")
+            .selected_text(if ik.link.is_empty() { "(none)" } else { &ik.link })
+            .show_ui(ui, |ui| {
+                for link in &ik.links {
+                    if ui.selectable_label(ik.link == *link, link).clicked() {
+                        command = Some(IkCommand::SetLink(link.clone()));
+                    }
+                }
+            });
+    });
+
+    let mut target = ik.target;
+    ui.horizontal(|ui| {
+        ui.label("Target (m)");
+        for axis in 0..3 {
+            let label = ["X", "Y", "Z"][axis];
+            let mut v = target[axis] as f64;
+            if ui
+                .add(egui::DragValue::new(&mut v).range(-5.0..=5.0).speed(0.01).prefix(format!("{label} ")))
+                .changed()
+            {
+                target[axis] = v as f32;
+                command = Some(IkCommand::SetTarget(target));
+            }
+        }
+    });
+
+    if ui
+        .add_enabled(ik.enabled, egui::Button::new("Solve IK"))
+        .clicked()
+    {
+        command = Some(IkCommand::Solve);
+    }
+    ui.weak("Alt+drag in the viewport moves the target; releasing solves.");
+
+    match ik.residual {
+        Some(r) if ik.converged => {
+            ui.colored_label(ui.visuals().selection.stroke.color, format!("Reached (residual {r:.4} m)"));
+        }
+        Some(r) => {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("Not reached (residual {r:.3} m)"));
+        }
+        None => {}
+    }
+
+    command
 }
 
 fn draw_joint_sliders(

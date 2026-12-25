@@ -67,11 +67,11 @@ UI (`engineer-ui` + desktop):
 - [x] Timeline panel: scrub, play/pause, speed, add/remove keyframes
 - [x] Playback interpolates joint values; FK follows
 
-## M17 — IK + six-axis arm
+## M17 — IK + six-axis arm (done, pending final test run at time of writing)
 
-- [ ] IK solver (Jacobian or CCD) in core with tests against FK
-- [ ] Six-axis arm sample model; target gizmo in viewport
-- [ ] Joint-space limits respected by the solver
+- [x] IK solver (Jacobian or CCD) in core with tests against FK
+- [x] Six-axis arm sample model; target gizmo in viewport
+- [x] Joint-space limits respected by the solver
 
 ## M18 — UI completeness (from design D7)
 

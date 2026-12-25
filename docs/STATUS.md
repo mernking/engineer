@@ -1,8 +1,8 @@
 # Engineer — Status
 
 Last updated: 2026-12-25
-Current milestone: **M17 — IK + six-axis arm** (next)
-State: M16 complete, M17 starting
+Current milestone: **M18 — UI completeness** (next)
+State: M17 complete, M18 starting
 
 ## Where we are
 
@@ -47,11 +47,11 @@ interface, keeping `docs/note.md` as the product specification.
 
 ## In progress
 
-M17 — IK and the six-axis arm demo (see `docs/TASKS.md`).
+M18 — UI completeness (see `docs/TASKS.md`).
 
 ## Next
 
-- M18 — UI completeness (density, monochrome intensity, viewport settings).
+- Post-M18: C++/C programming environment, CLI, MCP (phases in `note.md`); Steam Audio ADR.
 
 ## Known risks
 

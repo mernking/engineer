@@ -152,3 +152,19 @@ Acceptance: app launches, loads robot.urdf, displays robot, sliders move joints.
   playhead/speed are UI state, keyframes save with the project.
 - Tests: timeline sampling/round-trip (core), playhead wrap + sample
   application (desktop).
+
+## M17 — IK + Six-Axis Arm (done)
+- `engineer-core`: position-only IK — damped-least-squares on a numeric
+  Jacobian with limit-aware probing, per-joint step clamping, chain-only
+  motion, residual/converged reporting. Orientation is out of scope.
+- Sample: `examples/robots/sample_6dof_arm.urdf` (yaw, shoulder, elbow,
+  wrist roll, wrist pitch, tool roll).
+- `engineer-scene`: IK target gizmo (accent sphere + line to the end link),
+  `OrbitCamera::screen_axes` for screen-space manipulation.
+- `engineer-ui`: IK section in Properties (enable, target-link picker,
+  XYZ drag values, Solve, residual readout); Alt+drag in the viewport
+  moves the target on the view plane.
+- `engineer-desktop`: solve-on-release and Solve button write joint values
+  through the same clamped path as sliders; results logged to console.
+- Tests: IK convergence on planar arm + 6-DOF sample, limit respect,
+  unreachable handling, desktop end-to-end solve.

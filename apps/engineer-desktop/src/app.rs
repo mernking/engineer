@@ -6,16 +6,17 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use engineer_core::{
-    Geom, MeshData, Project, Robot, ThemeMode, ThemeTokens, import_urdf_file, load_mesh,
+    Geom, IkConfig, MeshData, Project, Robot, ThemeMode, ThemeTokens, import_urdf_file,
+    load_mesh, solve_ik_position,
 };
 use engineer_scene::{
-    CameraPreset, JointValues, LinkNode, OrbitCamera, ProjectionMode, ScenePlugin, SceneRobots,
-    SceneSelection, SceneTheme, ViewportCamera, ViewportSettings, ViewportTarget,
+    CameraPreset, IkTarget, JointValues, LinkNode, OrbitCamera, ProjectionMode, ScenePlugin,
+    SceneRobots, SceneSelection, SceneTheme, ViewportCamera, ViewportSettings, ViewportTarget,
     scene_bounds, spawn_scene_cameras,
 };
 use engineer_ui::{
-    LayoutState, LogLevel, LogLine, MenuAction, SelectionView, ShellFrame, StatusInfo,
-    TimelineCommand, TimelineView, UiState, ViewportCommand, ViewportViewState,
+    IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction, SelectionView, ShellFrame,
+    StatusInfo, TimelineCommand, TimelineView, UiState, ViewportCommand, ViewportViewState,
     draw_settings as ui_draw_settings, draw_shell,
 };
 
@@ -40,6 +41,13 @@ pub struct AppState {
     pub timeline_time: f64,
     pub timeline_playing: bool,
     pub timeline_speed: f32,
+    /// IK state (UI-side; the target gizmo mirrors into a scene resource).
+    pub ik_enabled: bool,
+    pub ik_robot: String,
+    pub ik_link: String,
+    pub ik_target: [f32; 3],
+    pub ik_residual: Option<f32>,
+    pub ik_converged: bool,
 }
 
 impl AppState {
@@ -68,6 +76,12 @@ impl Default for AppState {
             timeline_time: 0.0,
             timeline_playing: false,
             timeline_speed: 1.0,
+            ik_enabled: false,
+            ik_robot: String::new(),
+            ik_link: String::new(),
+            ik_target: [0.0, 0.0, 0.0],
+            ik_residual: None,
+            ik_converged: false,
         }
     }
 }
@@ -222,6 +236,7 @@ fn ui_system(
     mut scene_robots: ResMut<SceneRobots>,
     mut joint_values_res: ResMut<JointValues>,
     mut selection_res: ResMut<SceneSelection>,
+    mut ik_target_res: ResMut<IkTarget>,
     nodes: Query<&LinkNode>,
     mut orbit_cameras: Query<&mut OrbitCamera, With<ViewportCamera>>,
     mut viewport_cameras: Query<&mut Camera, With<ViewportCamera>>,
@@ -290,6 +305,7 @@ fn ui_system(
                 speed: app_state.timeline_speed,
                 has_robots: !app_state.project.robots.is_empty(),
             },
+            ik: ik_view_for(&app_state),
         };
         draw_shell(&mut root_ui, &mut app_state.ui_state, frame)
     };
@@ -309,6 +325,8 @@ fn ui_system(
             app_state.joint_locks.clear();
             app_state.timeline_time = 0.0;
             app_state.timeline_playing = false;
+            app_state.ik_enabled = false;
+            app_state.ik_residual = None;
             joint_values_res.0.clear();
             selection_res.clear();
             refresh_scene(&app_state, &mut scene_robots, &mut joint_values_res);
@@ -360,6 +378,34 @@ fn ui_system(
     }
     if let Some(command) = output.timeline_command {
         apply_timeline_command(command, &mut app_state, &mut joint_values_res);
+    }
+    if let Some(command) = &output.ik_command {
+        apply_ik_command(command.clone(), &mut app_state, &mut joint_values_res);
+    }
+
+    // Alt+drag moves the IK target on the view plane; releasing solves.
+    if app_state.ik_enabled && output.alt_drag_delta != egui::Vec2::ZERO {
+        if let Some(orbit) = orbit_cameras.iter().next().map(|o| *o) {
+            let (right, up) = orbit.screen_axes();
+            let scale = orbit.distance * 0.0016;
+            let d = output.alt_drag_delta;
+            let moved = Vec3::from_array(app_state.ik_target) + (right * d.x - up * d.y) * scale;
+            app_state.ik_target = moved.to_array();
+        }
+    }
+    if app_state.ik_enabled && output.alt_drag_ended {
+        run_ik_solve(&mut app_state, &mut joint_values_res);
+    }
+
+    // Mirror IK state into the scene gizmo resource.
+    {
+        let setup = effective_ik_setup(&app_state);
+        ik_target_res.active = app_state.ik_enabled && setup.is_some();
+        if let Some((robot, link)) = setup {
+            ik_target_res.robot = robot;
+            ik_target_res.link = link;
+        }
+        ik_target_res.position = Vec3::from_array(app_state.ik_target);
     }
 
     // Viewport click → pick a link by ray-cast.
@@ -531,6 +577,10 @@ fn do_open_project(
             app_state.joint_locks.clear();
             app_state.timeline_time = 0.0;
             app_state.timeline_playing = false;
+            app_state.ik_enabled = false;
+            app_state.ik_residual = None;
+            app_state.ik_robot.clear();
+            app_state.ik_link.clear();
             selection.clear();
             for robot in &app_state.project.robots {
                 values.seed_robot(robot);
@@ -707,6 +757,135 @@ fn apply_timeline_command(
     }
 }
 
+/// The robot/link IK currently targets: the stored selection if it exists,
+/// else the first robot and its last link.
+fn effective_ik_setup(app_state: &AppState) -> Option<(String, String)> {
+    let robot = app_state
+        .project
+        .robots
+        .iter()
+        .find(|r| r.name == app_state.ik_robot)
+        .or_else(|| app_state.project.robots.first())?;
+    let link = if robot.link(&app_state.ik_link).is_some() {
+        app_state.ik_link.clone()
+    } else {
+        robot.links.last()?.name.clone()
+    };
+    Some((robot.name.clone(), link))
+}
+
+fn ik_view_for(app_state: &AppState) -> IkView {
+    match effective_ik_setup(app_state) {
+        Some((robot_name, link)) => {
+            let robot = app_state
+                .project
+                .robots
+                .iter()
+                .find(|r| r.name == robot_name)
+                .expect("setup robot exists");
+            IkView {
+                enabled: app_state.ik_enabled,
+                robot: robot_name,
+                links: robot.links.iter().map(|l| l.name.clone()).collect(),
+                link,
+                target: app_state.ik_target,
+                residual: app_state.ik_residual,
+                converged: app_state.ik_converged,
+            }
+        }
+        None => IkView {
+            enabled: app_state.ik_enabled,
+            ..Default::default()
+        },
+    }
+}
+
+/// Current world (robot-local) position of a link under `values`.
+fn current_link_position(
+    app_state: &AppState,
+    values: &JointValues,
+    robot_name: &str,
+    link: &str,
+) -> Option<Vec3> {
+    let robot = app_state.project.robots.iter().find(|r| r.name == robot_name)?;
+    let transforms =
+        engineer_core::forward_kinematics(robot, &values.for_robot(robot_name)).ok()?;
+    transforms.get(link).map(|m| m.transform_point3(Vec3::ZERO))
+}
+
+/// Run the IK solver once; writes joint values and stores the outcome.
+fn run_ik_solve(app_state: &mut AppState, values: &mut JointValues) -> Option<(bool, f32)> {
+    let (robot_name, link) = effective_ik_setup(app_state)?;
+    let robot = app_state
+        .project
+        .robots
+        .iter()
+        .find(|r| r.name == robot_name)?
+        .clone();
+    let initial = values.for_robot(&robot_name);
+    let target = Vec3::from_array(app_state.ik_target);
+    match solve_ik_position(&robot, &initial, &link, target, &IkConfig::default()) {
+        Ok(result) => {
+            for (joint, value) in &result.values {
+                values.0.insert(JointValues::key(&robot_name, joint), *value);
+            }
+            app_state.ik_residual = Some(result.residual);
+            app_state.ik_converged = result.converged;
+            app_state.dirty = true;
+            if result.converged {
+                app_state.log(
+                    LogLevel::Info,
+                    format!("IK reached the target (residual {:.4} m).", result.residual),
+                );
+            } else {
+                app_state.log(
+                    LogLevel::Warning,
+                    format!("IK could not reach the target (residual {:.3} m).", result.residual),
+                );
+            }
+            Some((result.converged, result.residual))
+        }
+        Err(e) => {
+            app_state.log(LogLevel::Error, format!("IK failed: {e}"));
+            None
+        }
+    }
+}
+
+fn apply_ik_command(command: IkCommand, app_state: &mut AppState, values: &mut JointValues) {
+    match command {
+        IkCommand::SetEnabled(enabled) => {
+            app_state.ik_enabled = enabled;
+            if enabled {
+                if let Some((robot, link)) = effective_ik_setup(app_state) {
+                    app_state.ik_robot = robot.clone();
+                    app_state.ik_link = link.clone();
+                    // Seed the target at the link's current position so the
+                    // gizmo starts where the tool already is.
+                    if let Some(pos) = current_link_position(app_state, values, &robot, &link) {
+                        app_state.ik_target = pos.to_array();
+                    }
+                }
+            }
+        }
+        IkCommand::SetLink(link) => {
+            app_state.ik_link = link;
+            app_state.ik_residual = None;
+            if let Some((robot, effective)) = effective_ik_setup(app_state) {
+                if let Some(pos) = current_link_position(app_state, values, &robot, &effective) {
+                    app_state.ik_target = pos.to_array();
+                }
+            }
+        }
+        IkCommand::SetTarget(target) => {
+            app_state.ik_target = target;
+        }
+        IkCommand::Solve => {
+            run_ik_solve(app_state, values);
+        }
+    }
+}
+
 /// Clamp a slider value through the named joint's own limits.
 fn clamp_joint_value(project: &Project, key: &str, value: f32) -> f32 {
     let Some((robot_name, joint_name)) = key.split_once('/') else { return value };
@@ -783,6 +962,29 @@ mod tests {
         let mut values = JointValues::default();
         apply_timeline_sample(&timeline, 1.0, &mut values);
         assert_eq!(values.get("arm", "j1"), 1.0);
+    }
+
+    #[test]
+    fn ik_solve_moves_the_tool_to_the_target() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/robots/sample_6dof_arm.urdf");
+        let mut state = AppState::default();
+        import_urdf_into(&mut state, &path).expect("sample arm imports");
+        let mut values = JointValues::default();
+        values.seed_robot(&state.project.robots[0]);
+
+        let start = current_link_position(&state, &values, "sample_6dof_arm", "tool_link")
+            .expect("tool position");
+        state.ik_target = (start + Vec3::new(0.3, 0.1, -0.2)).to_array();
+        state.ik_enabled = true;
+
+        let (converged, residual) = run_ik_solve(&mut state, &mut values).expect("solve runs");
+        assert!(converged, "residual {residual}");
+        assert!(residual < 1e-3);
+
+        let end = current_link_position(&state, &values, "sample_6dof_arm", "tool_link").unwrap();
+        let target = Vec3::from_array(state.ik_target);
+        assert!((end - target).length() < 2e-3, "end {end} vs target {target}");
     }
 
     #[test]

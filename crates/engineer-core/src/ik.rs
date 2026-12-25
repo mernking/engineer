@@ -130,14 +130,12 @@ pub fn solve_position(
 
     const EPS: f32 = 1e-4;
     let mut iterations = 0usize;
-    let mut residual = f32::INFINITY;
 
     for iter in 0..config.max_iterations {
         iterations = iter + 1;
         let pos = end_position(robot, &values, target_link)?;
         let error = target - pos;
-        residual = error.length();
-        if residual <= config.tolerance {
+        if error.length() <= config.tolerance {
             break;
         }
 
@@ -186,7 +184,7 @@ pub fn solve_position(
 
     // Final residual with the settled values.
     let pos = end_position(robot, &values, target_link)?;
-    residual = (target - pos).length();
+    let residual = (target - pos).length();
 
     Ok(IkResult {
         values,
