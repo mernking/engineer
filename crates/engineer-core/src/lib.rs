@@ -5,6 +5,7 @@
 
 pub mod color;
 pub mod fk;
+pub mod ik;
 pub mod mesh;
 pub mod project;
 pub mod raycast;
@@ -15,6 +16,7 @@ pub mod urdf;
 
 pub use color::{Rgba, best_text_on, contrast_ratio, ensure_contrast};
 pub use fk::{FkError, bounding_sphere, compute as forward_kinematics};
+pub use ik::{IkConfig, IkError, IkResult, solve_position as solve_ik_position};
 pub use mesh::{MeshData, MeshError, load_mesh, load_mesh_bytes};
 pub use project::{Appearance, Project, ProjectError, SCHEMA_VERSION};
 pub use raycast::{PickHit, pick_link};
