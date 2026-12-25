@@ -15,6 +15,7 @@ engineer-core.workspace = true
 engineer-scene.workspace = true
 engineer-ui.workspace = true
 bevy.workspace = true
+glam = "0.33"
 bevy_egui.workspace = true
 egui.workspace = true
 serde.workspace = true

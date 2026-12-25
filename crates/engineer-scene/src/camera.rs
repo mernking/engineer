@@ -159,6 +159,37 @@ impl OrbitCamera {
         self.distance = (radius * 2.8).clamp(MIN_DISTANCE, MAX_DISTANCE);
     }
 
+    /// Picking ray through a viewport-relative point.
+    ///
+    /// `ndc` is (0..1, 0..1), x left→right, y top→bottom (egui convention).
+    /// Returns (origin, normalised direction).
+    pub fn ray(&self, ndc: Vec2, aspect: f32) -> (Vec3, Vec3) {
+        let forward = (self.target - self.eye()).normalize_or_zero();
+        let mut right = forward.cross(WORLD_UP);
+        if right.length_squared() < 1e-8 {
+            right = forward.cross(Vec3::Y);
+        }
+        let right = right.normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let sx = ndc.x * 2.0 - 1.0;
+        let sy = 1.0 - ndc.y * 2.0;
+        match self.projection {
+            ProjectionMode::Perspective => {
+                let tan_half = (45f32.to_radians() * 0.5).tan();
+                let dir = (forward + right * (sx * tan_half * aspect.max(0.01)) + up * (sy * tan_half))
+                    .normalize_or_zero();
+                (self.eye(), dir)
+            }
+            ProjectionMode::Orthographic => {
+                let half_height = self.distance * 0.45;
+                let origin = self.eye()
+                    + right * (sx * half_height * aspect.max(0.01))
+                    + up * (sy * half_height);
+                (origin, forward)
+            }
+        }
+    }
+
     pub fn projection_for(&self, aspect_ratio: f32) -> Projection {
         match self.projection {
             ProjectionMode::Perspective => Projection::Perspective(PerspectiveProjection {
@@ -260,5 +291,23 @@ mod tests {
         camera.projection = ProjectionMode::Orthographic;
         let p = camera.projection_for(1.5);
         assert!(matches!(p, Projection::Orthographic(_)));
+    }
+
+    #[test]
+    fn centre_ray_points_at_the_target() {
+        let camera = OrbitCamera::default();
+        let (origin, dir) = camera.ray(Vec2::new(0.5, 0.5), 16.0 / 9.0);
+        assert!(approx(origin, camera.eye()));
+        let to_target = (camera.target - origin).normalize();
+        assert!((dir - to_target).length() < 1e-5);
+    }
+
+    #[test]
+    fn corner_rays_are_normalised_and_spread() {
+        let camera = OrbitCamera::default();
+        let (_, left) = camera.ray(Vec2::new(0.0, 0.5), 1.0);
+        let (_, right) = camera.ray(Vec2::new(1.0, 0.5), 1.0);
+        assert!((left.length() - 1.0).abs() < 1e-5);
+        assert!(left.dot(right) < 0.99, "corner rays should differ");
     }
 }

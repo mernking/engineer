@@ -1,0 +1,101 @@
+<?xml version="1.0"?>
+<!-- Sample 3-DOF articulated arm (shoulder yaw + elbow pitch + wrist pitch).
+     Primitives only, so it loads anywhere: File → Load Sample Robot. -->
+<robot name="sample_arm">
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 0.05"/>
+      <geometry><box size="0.34 0.34 0.10"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.05"/>
+      <geometry><box size="0.34 0.34 0.10"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="4.0"/>
+      <inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.03"/>
+    </inertial>
+  </link>
+
+  <link name="turret_link">
+    <visual>
+      <origin xyz="0 0 0.11"/>
+      <geometry><cylinder radius="0.11" length="0.22"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.11"/>
+      <geometry><cylinder radius="0.11" length="0.22"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="2.0"/>
+      <inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.015"/>
+    </inertial>
+  </link>
+
+  <link name="upper_arm_link">
+    <visual>
+      <origin xyz="0 0 0.325"/>
+      <geometry><box size="0.12 0.12 0.65"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.325"/>
+      <geometry><box size="0.12 0.12 0.65"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="1.5"/>
+      <inertia ixx="0.05" ixy="0" ixz="0" iyy="0.05" iyz="0" izz="0.005"/>
+    </inertial>
+  </link>
+
+  <link name="forearm_link">
+    <visual>
+      <origin xyz="0 0 0.275"/>
+      <geometry><cylinder radius="0.045" length="0.55"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.275"/>
+      <geometry><cylinder radius="0.045" length="0.55"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="0.8"/>
+      <inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.002"/>
+    </inertial>
+  </link>
+
+  <link name="tool_link">
+    <visual>
+      <origin xyz="0 0 0.08"/>
+      <geometry><sphere radius="0.06"/></geometry>
+    </visual>
+  </link>
+
+  <joint name="shoulder_yaw" type="revolute">
+    <parent link="base_link"/>
+    <child link="turret_link"/>
+    <origin xyz="0 0 0.10"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.5" upper="2.5" effort="50" velocity="2"/>
+  </joint>
+
+  <joint name="elbow_pitch" type="revolute">
+    <parent link="turret_link"/>
+    <child link="upper_arm_link"/>
+    <origin xyz="0 0 0.22"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.2" upper="2.2" effort="30" velocity="2"/>
+  </joint>
+
+  <joint name="wrist_pitch" type="revolute">
+    <parent link="upper_arm_link"/>
+    <child link="forearm_link"/>
+    <origin xyz="0 0 0.65"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.5" upper="2.5" effort="10" velocity="3"/>
+  </joint>
+
+  <joint name="tool_mount" type="fixed">
+    <parent link="forearm_link"/>
+    <child link="tool_link"/>
+    <origin xyz="0 0 0.55"/>
+  </joint>
+</robot>

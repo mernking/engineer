@@ -117,3 +117,25 @@ Acceptance: app launches, loads robot.urdf, displays robot, sliders move joints.
   - File operations: New/Open/Save/SaveAs via rfd (stubbed), layout auto-save.
 - Tests: 47 total (26 core + 15 scene + 4 ui + 2 desktop).
 - ADR-0003: Viewport Texture Bridge recorded.
+
+## M15 — URDF + FK + Joint Control (done)
+- `engineer-core`: Robot/Link/Joint/Geom/Inertial model (Z-up URDF
+  convention), `Project.robots` with serde default (schema stays 1, legacy
+  files load), URDF import via urdf-rs (collision fallback, `package://` /
+  `file://` mesh resolution, mesh scale, diagnostics), forward kinematics
+  with limit clamping + typed errors, STL (ASCII+binary) and OBJ loaders,
+  bounding-sphere raycast picking.
+- `engineer-scene`: spawns link meshes (box/cylinder/capsule/sphere/STL/OBJ)
+  from FK transforms — URDF cylinder Z-axis corrected to Bevy Y — with
+  per-visual materials, accent selection highlight, multi-robot world
+  offsets, and `JointValues` keyed `"{robot}/{joint}"`.
+- `engineer-ui`: Scene Explorer tree (World → robots → links/joints),
+  Properties panel (identity, geometry, mass, world position, joint
+  limits) with joint sliders + locks.
+- `engineer-desktop`: File → Open URDF / Open Project / Save / Save As
+  (rfd dialogs), Load Sample Robot, viewport click-picking via ray-cast
+  from the egui pointer, Fit frames the whole scene, unique robot naming.
+- Sample: `examples/robots/sample_arm.urdf` (3-DOF arm).
+- Fixed: panels default open (LayoutState manual Default) + View-menu
+  panel toggles; Settings menu now routes through a real menu action.
+- Tests: core 58, scene 21 (incl. headless FK spawn test), ui 9, desktop 9 = 97.

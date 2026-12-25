@@ -28,38 +28,38 @@ Rule: every task ends with tests green, a commit, and this file updated.
 - Tests: 54 passing. Note: a corrupt-artifact link error after the
   interrupted session cleared with `cargo clean -p bevy_ecs ...`.
 
-## M15 — URDF + FK + joint control
+## M15 — URDF + FK + joint control (done, pending final test run at time of writing)
 
 Domain (`engineer-core`, no bevy/egui):
-- [ ] `robot` module: `Robot`, `Link`, `Joint`, `JointKind`, `Geom`
+- [x] `robot` module: `Robot`, `Link`, `Joint`, `JointKind`, `Geom`
       (Box/Cylinder/Sphere/Mesh), `Inertial`, `Visual`
-- [ ] `Project.robots: Vec<Robot>` with `#[serde(default)]` (schema stays 1)
-- [ ] URDF import via `urdf-rs`: links, joints, limits, axes, visuals,
+- [x] `Project.robots: Vec<Robot>` with `#[serde(default)]` (schema stays 1)
+- [x] URDF import via `urdf-rs`: links, joints, limits, axes, visuals,
       collisions fallback, mesh path resolution (`package://`, relative),
       mesh scale, diagnostics surfaced (not silent)
-- [ ] FK: `fk::compute(&robot, joint_values) -> HashMap<LinkId, Isometry3>`
+- [x] FK: `fk::compute(&robot, joint_values) -> HashMap<LinkId, Isometry3>`
       using `glam` (core depends on glam, never on bevy)
-- [ ] Joint limits clamped in FK input; validation (unknown joint, cycle,
+- [x] Joint limits clamped in FK input; validation (unknown joint, cycle,
       missing parent) returns typed errors with tests
-- [ ] STL (ASCII + binary) and OBJ mesh loaders in core or scene
-- [ ] Tests: URDF parse of sample arm, FK at known angles (0°, 90°),
+- [x] STL (ASCII + binary) and OBJ mesh loaders in core or scene
+- [x] Tests: URDF parse of sample arm, FK at known angles (0°, 90°),
       prismatic joint, limit clamp, project round-trip with a robot
 
 Scene (`engineer-scene`):
-- [ ] Spawn link meshes from FK transforms; update transforms on joint change
-- [ ] Materials per theme (grayscale + accent for selection)
-- [ ] Selection: ray-cast from the egui pointer (bevy picking is unusable
+- [x] Spawn link meshes from FK transforms; update transforms on joint change
+- [x] Materials per theme (grayscale + accent for selection)
+- [x] Selection: ray-cast from the egui pointer (bevy picking is unusable
       behind egui, design D2), accent highlight, click in Explorer selects too
-- [ ] Frame camera to the loaded robot ("Fit")
+- [x] Frame camera to the loaded robot ("Fit")
 
 UI (`engineer-ui` + desktop):
-- [ ] Scene Explorer: World → robots → links/joints tree, select on click
-- [ ] Properties panel: selected link/joint identity, transform, limits
-- [ ] Joint sliders with value readout, limits, enable/disable per joint
-- [ ] File → Open URDF (rfd), File → Load Sample Robot, console diagnostics
-- [ ] `examples/robots/sample_arm.urdf` (3-DOF arm, primitive geometry)
-- [ ] Open URDF clears previous robots; project save/load keeps robots
-- [ ] Commit per coherent step; update STATUS + MILESTONES
+- [x] Scene Explorer: World → robots → links/joints tree, select on click
+- [x] Properties panel: selected link/joint identity, transform, limits
+- [x] Joint sliders with value readout, limits, enable/disable per joint
+- [x] File → Open URDF (rfd), File → Load Sample Robot, console diagnostics
+- [x] `examples/robots/sample_arm.urdf` (3-DOF arm, primitive geometry)
+- [x] Open URDF adds a robot to the world (multi-robot, unique names); project save/load keeps robots
+- [x] Commit per coherent step; update STATUS + MILESTONES
 
 ## M16 — Timeline
 

@@ -1,21 +1,25 @@
 //! The main Bevy application setup and systems.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
-use engineer_core::{Project, ThemeMode, ThemeTokens};
+use engineer_core::{
+    Geom, MeshData, Project, Robot, ThemeMode, ThemeTokens, import_urdf_file, load_mesh,
+};
 use engineer_scene::{
-    CameraPreset, OrbitCamera, ProjectionMode, ScenePlugin, SceneTheme, ViewportCamera,
-    ViewportSettings, ViewportTarget, spawn_scene_cameras,
+    CameraPreset, JointValues, LinkNode, OrbitCamera, ProjectionMode, ScenePlugin, SceneRobots,
+    SceneSelection, SceneTheme, ViewportCamera, ViewportSettings, ViewportTarget,
+    scene_bounds, spawn_scene_cameras,
 };
 use engineer_ui::{
-    LayoutState, LogLevel, LogLine, MenuAction, ShellFrame, StatusInfo, UiState, ViewportCommand,
-    ViewportViewState, draw_settings as ui_draw_settings, draw_shell,
+    LayoutState, LogLevel, LogLine, MenuAction, SelectionView, ShellFrame, StatusInfo, UiState,
+    ViewportCommand, ViewportViewState, draw_settings as ui_draw_settings, draw_shell,
 };
 
 use crate::bridge::{init_viewport_image, physical_size};
-use crate::persist::{load_layout, save_layout, save_project};
+use crate::persist::{load_layout, load_project, save_layout, save_project};
 
 /// The main application state. Single owner of project + UI state (design D6).
 #[derive(Resource, Clone, Debug)]
@@ -27,10 +31,10 @@ pub struct AppState {
     pub ui_state: UiState,
     pub settings_open: bool,
     pub console_log: Vec<LogLine>,
-    /// Human-readable selection label for the status bar.
-    pub selection_label: String,
-    /// Set when a save needs a file dialog (M15 wires rfd).
-    pub save_requested: bool,
+    /// Loaded mesh data by resolved mesh path.
+    pub mesh_library: HashMap<String, MeshData>,
+    /// Joint keys (`"{robot}/{joint}"`) whose sliders are locked.
+    pub joint_locks: HashSet<String>,
 }
 
 impl AppState {
@@ -52,10 +56,10 @@ impl Default for AppState {
             dirty: false,
             tokens,
             ui_state: UiState::default(),
-            selection_label: String::new(),
             settings_open: false,
-            console_log: vec![LogLine::info("Engineer started. Use File → Load Sample Robot after M15, or open a project.")],
-            save_requested: false,
+            console_log: vec![LogLine::info("Engineer started.")],
+            mesh_library: HashMap::new(),
+            joint_locks: HashSet::new(),
         }
     }
 }
@@ -73,7 +77,7 @@ impl Plugin for DesktopPlugin {
                 (init_viewport_image, setup_cameras, init_app_state).chain(),
             )
             .add_systems(EguiPrimaryContextPass, ui_system)
-            .add_systems(Update, (handle_file_operations, persist_layout_on_change));
+            .add_systems(Update, persist_layout_on_change);
     }
 }
 
@@ -95,7 +99,110 @@ fn init_app_state(mut app_state: ResMut<AppState>) {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Robot/project flows (plain functions over AppState — unit-testable)
+// ---------------------------------------------------------------------------
+
+/// A robot name that does not collide with one already in the project.
+pub fn unique_robot_name(existing: &[Robot], base: &str) -> String {
+    let base = if base.is_empty() { "robot" } else { base };
+    if !existing.iter().any(|r| r.name == base) {
+        return base.to_string();
+    }
+    for i in 2.. {
+        let candidate = format!("{base}_{i}");
+        if !existing.iter().any(|r| r.name == candidate) {
+            return candidate;
+        }
+    }
+    base.to_string()
+}
+
+/// Load every mesh referenced by `robots` that exists on disk.
+pub fn collect_meshes(robots: &[Robot]) -> (HashMap<String, MeshData>, Vec<String>) {
+    let mut library = HashMap::new();
+    let mut diagnostics = Vec::new();
+    for robot in robots {
+        for link in &robot.links {
+            for visual in link.draw_visuals() {
+                if let Geom::Mesh { path, .. } = &visual.geom {
+                    if library.contains_key(path) {
+                        continue;
+                    }
+                    match load_mesh(Path::new(path)) {
+                        Ok(data) => {
+                            library.insert(path.clone(), data);
+                        }
+                        Err(e) => diagnostics.push(format!("Could not load mesh '{path}': {e}")),
+                    }
+                }
+            }
+        }
+    }
+    (library, diagnostics)
+}
+
+/// Import a URDF file into the project. Returns diagnostics (possibly empty).
+pub fn import_urdf_into(app_state: &mut AppState, path: &Path) -> Result<Vec<String>, String> {
+    let report = import_urdf_file(path).map_err(|e| e.to_string())?;
+    let mut robot = report.robot;
+    if robot.name.is_empty() {
+        robot.name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "robot".to_string());
+    }
+    robot.name = unique_robot_name(&app_state.project.robots, &robot.name);
+
+    let (meshes, mut diagnostics) = collect_meshes(std::slice::from_ref(&robot));
+    app_state.mesh_library.extend(meshes);
+    diagnostics.extend(report.diagnostics);
+    // Import diagnostics already cover missing meshes; drop duplicates.
+    diagnostics.sort();
+    diagnostics.dedup();
+    app_state.project.robots.push(robot);
+    app_state.dirty = true;
+    Ok(diagnostics)
+}
+
+/// Replace the project with one loaded from disk. Returns (robot count, diagnostics).
+pub fn open_project_into(app_state: &mut AppState, path: &Path) -> Result<(usize, Vec<String>), String> {
+    let project = load_project(path).map_err(|e| e.to_string())?;
+    let (meshes, diagnostics) = collect_meshes(&project.robots);
+    let count = project.robots.len();
+    app_state.project = project;
+    app_state.project_path = Some(path.to_path_buf());
+    app_state.mesh_library = meshes;
+    app_state.dirty = false;
+    Ok((count, diagnostics))
+}
+
+/// Push the project's robots into the scene and seed any missing joint values.
+fn refresh_scene(app_state: &AppState, scene_robots: &mut SceneRobots, values: &mut JointValues) {
+    for robot in &app_state.project.robots {
+        values.seed_robot(robot);
+    }
+    scene_robots.set(app_state.project.robots.clone(), app_state.mesh_library.clone());
+}
+
+fn sample_robot_path() -> Option<PathBuf> {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let candidates = [
+        manifest.join("../../examples/robots/sample_arm.urdf"),
+        PathBuf::from("examples/robots/sample_arm.urdf"),
+    ];
+    candidates.into_iter().find(|p| p.exists())
+}
+
+// ---------------------------------------------------------------------------
+// UI system
+// ---------------------------------------------------------------------------
+
 /// Main UI system — draws the shell, applies its output, resizes the viewport.
+///
+/// File dialogs here are the blocking `rfd` pickers: a desktop modal that
+/// returns in well under a frame of userthink, and the established pattern
+/// for this app. Moving them async (spawn + channel) is tracked in TASKS.
 #[allow(clippy::too_many_arguments)]
 fn ui_system(
     mut contexts: EguiContexts,
@@ -104,13 +211,15 @@ fn ui_system(
     mut target: ResMut<ViewportTarget>,
     mut scene_theme: ResMut<SceneTheme>,
     mut viewport_settings: ResMut<ViewportSettings>,
+    mut scene_robots: ResMut<SceneRobots>,
+    mut joint_values_res: ResMut<JointValues>,
+    mut selection_res: ResMut<SceneSelection>,
+    nodes: Query<&LinkNode>,
     mut orbit_cameras: Query<&mut OrbitCamera, With<ViewportCamera>>,
     mut viewport_cameras: Query<&mut Camera, With<ViewportCamera>>,
     mut exit: bevy::ecs::message::MessageWriter<AppExit>,
 ) {
-    // Texture id must be fetched before ctx_mut() (borrow rules in bevy_egui).
     let viewport_texture = target.image().and_then(|h| contexts.image_id(h));
-
     let Ok(ctx) = contexts.ctx_mut() else { return };
 
     let mut root_ui = egui::Ui::new(
@@ -123,7 +232,6 @@ fn ui_system(
 
     engineer_ui::apply_theme(ctx, &app_state.tokens);
 
-    // Keep the 3D scene colours in step with the interface tokens.
     let wanted_theme = SceneTheme::from_tokens(&app_state.tokens);
     if *scene_theme != wanted_theme {
         *scene_theme = wanted_theme;
@@ -141,52 +249,112 @@ fn ui_system(
         grid_visible: viewport_settings.grid_visible,
         axes_visible: viewport_settings.axes_visible,
     };
-
-    let status = StatusInfo {
-        object_count: 0,
-        selection_label: app_state.selection_label.clone(),
+    let selection_view = SelectionView {
+        robot: selection_res.robot.clone(),
+        link: selection_res.link.clone(),
+        joint: selection_res.joint.clone(),
     };
+    let object_count: usize = app_state.project.robots.iter().map(|r| r.links.len()).sum();
+
     let output = {
         let project = app_state.project.clone();
         let tokens = app_state.tokens;
         let log_lines = app_state.console_log.clone();
+        let joint_locks = app_state.joint_locks.clone();
         let frame = ShellFrame {
             project: &project,
             tokens: &tokens,
             viewport_texture,
             view_state,
             log_lines: &log_lines,
-            status,
+            status: StatusInfo {
+                object_count,
+                selection_label: selection_view.label(),
+            },
+            selection: selection_view.clone(),
+            joint_values: &joint_values_res.0,
+            joint_locks: &joint_locks,
         };
         draw_shell(&mut root_ui, &mut app_state.ui_state, frame)
     };
 
     // --- apply shell output ---------------------------------------------
+    let mut fit_after_load = false;
     match output.menu {
+        MenuAction::None => {}
+        MenuAction::Quit => {
+            exit.write(AppExit::Success);
+        }
         MenuAction::NewProject => {
             app_state.project = Project::new_empty("Untitled");
             app_state.project_path = None;
             app_state.dirty = true;
-            app_state.selection_label.clear();
+            app_state.mesh_library.clear();
+            app_state.joint_locks.clear();
+            joint_values_res.0.clear();
+            selection_res.clear();
+            refresh_scene(&app_state, &mut scene_robots, &mut joint_values_res);
             app_state.log(LogLevel::Info, "New empty project created.");
         }
-        MenuAction::OpenProject => app_state.log(LogLevel::Warning, "Open Project arrives with rfd dialogs in M15."),
-        MenuAction::SaveProject => app_state.save_requested = true,
-        MenuAction::SaveProjectAs => app_state.save_requested = true,
         MenuAction::ResetLayout => {
             app_state.ui_state.layout = LayoutState::default().clamp();
             app_state.log(LogLevel::Info, "Layout reset to defaults.");
         }
-        MenuAction::LoadSampleRobot => app_state.log(LogLevel::Warning, "Sample robot arrives in M15."),
-        MenuAction::Quit => {
-            exit.write(AppExit::Success);
+        MenuAction::OpenSettings => app_state.settings_open = true,
+        MenuAction::SaveProject => {
+            if app_state.project_path.is_some() {
+                do_save(&mut app_state);
+            } else {
+                do_save_as(&mut app_state);
+            }
         }
-        MenuAction::None => {}
+        MenuAction::SaveProjectAs => do_save_as(&mut app_state),
+        MenuAction::OpenProject => match pick_project_file() {
+            Some(path) => fit_after_load = do_open_project(&mut app_state, &mut scene_robots, &mut joint_values_res, &mut selection_res, &path),
+            None => app_state.log(LogLevel::Info, "Open cancelled."),
+        },
+        MenuAction::OpenUrdf => match pick_urdf_file() {
+            Some(path) => fit_after_load = do_import_urdf(&mut app_state, &mut scene_robots, &mut joint_values_res, &mut selection_res, &path),
+            None => app_state.log(LogLevel::Info, "Open URDF cancelled."),
+        },
+        MenuAction::LoadSampleRobot => match sample_robot_path() {
+            Some(path) => fit_after_load = do_import_urdf(&mut app_state, &mut scene_robots, &mut joint_values_res, &mut selection_res, &path),
+            None => app_state.log(
+                LogLevel::Error,
+                "Sample robot not found (expected examples/robots/sample_arm.urdf). Use File → Open URDF… instead.",
+            ),
+        },
     }
-    app_state.settings_open = output.settings_open || app_state.settings_open;
 
-    // Camera input from the viewport.
+    if let Some(requested) = &output.selection_request {
+        selection_res.robot = requested.robot.clone();
+        selection_res.link = requested.link.clone();
+        selection_res.joint = requested.joint.clone();
+    }
+    if let Some((key, value)) = &output.joint_edit {
+        joint_values_res.0.insert(key.clone(), clamp_joint_value(&app_state.project, key, *value));
+        app_state.dirty = true;
+    }
+    if let Some(key) = &output.lock_toggle {
+        if !app_state.joint_locks.remove(key) {
+            app_state.joint_locks.insert(key.clone());
+        }
+    }
+
+    // Viewport click → pick a link by ray-cast.
+    if let Some(ndc) = output.viewport_click {
+        if let Some(orbit) = orbit_cameras.iter().next().map(|o| *o) {
+            apply_picking(ndc, orbit, &target, &scene_robots, &joint_values_res, &nodes, &mut selection_res);
+        }
+    }
+
+    // Camera input + toolbar commands.
     if let Ok(mut orbit) = orbit_cameras.single_mut() {
+        if fit_after_load {
+            if let Some((centre, radius)) = scene_bounds(&scene_robots, &joint_values_res) {
+                orbit.frame(centre, radius);
+            }
+        }
         if output.orbit_delta != egui::Vec2::ZERO {
             orbit.orbit(-output.orbit_delta.x * 0.005, -output.orbit_delta.y * 0.005);
         }
@@ -197,11 +365,17 @@ fn ui_system(
             orbit.zoom((-output.scroll_delta * 0.0012).exp());
         }
         if let Some(command) = output.viewport_command {
-            apply_viewport_command(&mut orbit, &mut viewport_settings, command);
+            match command {
+                ViewportCommand::Fit => {
+                    if let Some((centre, radius)) = scene_bounds(&scene_robots, &joint_values_res) {
+                        orbit.frame(centre, radius);
+                    }
+                }
+                other => apply_viewport_command(&mut orbit, &mut viewport_settings, other),
+            }
         }
     }
 
-    // Resize the render target to the panel (physical pixels).
     if let Some(rect) = output.viewport_rect {
         let physical = physical_size(Vec2::new(rect.width(), rect.height()), ctx.pixels_per_point());
         target.ensure_size(&mut images, physical);
@@ -230,6 +404,161 @@ fn apply_viewport_command(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_picking(
+    ndc: egui::Vec2,
+    orbit: OrbitCamera,
+    target: &ViewportTarget,
+    scene_robots: &SceneRobots,
+    values: &JointValues,
+    nodes: &Query<&LinkNode>,
+    selection: &mut SceneSelection,
+) {
+    let (origin, dir) = orbit.ray(Vec2::new(ndc.x, ndc.y), target.aspect());
+
+    // Offsets as spawned (LinkNode carries them).
+    let mut offsets: HashMap<String, Vec3> = HashMap::new();
+    for node in nodes {
+        offsets.entry(node.robot.clone()).or_insert(node.offset);
+    }
+    let mesh_radii = scene_robots.mesh_radii();
+
+    let mut best: Option<(f32, String, String)> = None;
+    for robot in &scene_robots.robots {
+        let Ok(mut transforms) =
+            engineer_core::forward_kinematics(robot, &values.for_robot(&robot.name))
+        else {
+            continue;
+        };
+        let offset = offsets.get(&robot.name).copied().unwrap_or(Vec3::ZERO);
+        if offset != Vec3::ZERO {
+            let shift = glam::Mat4::from_translation(glam::Vec3::from_array(offset.to_array()));
+            for m in transforms.values_mut() {
+                *m = shift * *m;
+            }
+        }
+        if let Some(hit) = engineer_core::pick_link(robot, &transforms, &mesh_radii, origin, dir) {
+            if best.as_ref().map(|(d, _, _)| hit.distance < *d).unwrap_or(true) {
+                best = Some((hit.distance, robot.name.clone(), hit.link));
+            }
+        }
+    }
+
+    match best {
+        Some((_, robot, link)) => {
+            selection.robot = Some(robot);
+            selection.link = Some(link);
+            selection.joint = None;
+        }
+        None => selection.clear(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File flows: dialogs + state updates
+// ---------------------------------------------------------------------------
+
+fn pick_urdf_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("URDF robot", &["urdf"])
+        .pick_file()
+}
+
+fn pick_project_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Engineer project", &["json"])
+        .pick_file()
+}
+
+fn do_save(app_state: &mut AppState) {
+    let Some(path) = app_state.project_path.clone() else {
+        do_save_as(app_state);
+        return;
+    };
+    match save_project(&app_state.project, &path) {
+        Ok(()) => {
+            app_state.dirty = false;
+            app_state.log(LogLevel::Info, format!("Saved project to {}", path.display()));
+        }
+        Err(e) => app_state.log(LogLevel::Error, format!("Could not save project: {e}")),
+    }
+}
+
+fn do_save_as(app_state: &mut AppState) {
+    let picked = rfd::FileDialog::new()
+        .add_filter("Engineer project", &["json"])
+        .set_file_name("project.json")
+        .save_file();
+    let Some(path) = picked else {
+        app_state.log(LogLevel::Info, "Save cancelled.");
+        return;
+    };
+    app_state.project_path = Some(path);
+    do_save(app_state);
+}
+
+fn do_open_project(
+    app_state: &mut AppState,
+    scene_robots: &mut SceneRobots,
+    values: &mut JointValues,
+    selection: &mut SceneSelection,
+    path: &Path,
+) -> bool {
+    match open_project_into(app_state, path) {
+        Ok((count, diagnostics)) => {
+            values.0.clear();
+            app_state.joint_locks.clear();
+            selection.clear();
+            for robot in &app_state.project.robots {
+                values.seed_robot(robot);
+            }
+            scene_robots.set(app_state.project.robots.clone(), app_state.mesh_library.clone());
+            app_state.log(LogLevel::Info, format!("Opened project with {count} robot(s)."));
+            for d in diagnostics {
+                app_state.log(LogLevel::Warning, d);
+            }
+            true
+        }
+        Err(e) => {
+            app_state.log(LogLevel::Error, format!("Could not open project: {e}. Choose a valid Engineer project (.json) file."));
+            false
+        }
+    }
+}
+
+fn do_import_urdf(
+    app_state: &mut AppState,
+    scene_robots: &mut SceneRobots,
+    values: &mut JointValues,
+    selection: &mut SceneSelection,
+    path: &Path,
+) -> bool {
+    match import_urdf_into(app_state, path) {
+        Ok(diagnostics) => {
+            let robot = app_state.project.robots.last().expect("just pushed").clone();
+            values.seed_robot(&robot);
+            scene_robots.set(app_state.project.robots.clone(), app_state.mesh_library.clone());
+            if let Some(root) = robot.root_links().first() {
+                selection.robot = Some(robot.name.clone());
+                selection.link = Some(root.name.clone());
+                selection.joint = None;
+            }
+            app_state.log(
+                LogLevel::Info,
+                format!("Loaded robot '{}' ({} links, {} joints).", robot.name, robot.links.len(), robot.joints.len()),
+            );
+            for d in diagnostics {
+                app_state.log(LogLevel::Warning, format!("URDF: {d}"));
+            }
+            true
+        }
+        Err(e) => {
+            app_state.log(LogLevel::Error, format!("Could not load URDF '{}': {e}. Check the file is a valid URDF robot description.", path.display()));
+            false
+        }
+    }
+}
+
 /// Draw the settings window.
 fn draw_settings_window(ctx: &egui::Context, app_state: &mut AppState) {
     let mut mode = app_state.project.appearance.mode;
@@ -250,33 +579,97 @@ fn draw_settings_window(ctx: &egui::Context, app_state: &mut AppState) {
         });
 }
 
-/// Save when requested and a path is known; dialog flow lands in M15.
-fn handle_file_operations(mut app_state: ResMut<AppState>) {
-    if !app_state.save_requested {
-        return;
-    }
-    app_state.save_requested = false;
-    let path = app_state.project_path.clone();
-    match path {
-        Some(path) => match save_project(&app_state.project, &path) {
-            Ok(()) => {
-                app_state.dirty = false;
-                app_state.log(LogLevel::Info, format!("Saved project to {}", path.display()));
-            }
-            Err(e) => app_state.log(LogLevel::Error, format!("Could not save project: {e}")),
-        },
-        None => app_state.log(LogLevel::Warning, "Save As arrives with file dialogs in M15."),
-    }
-}
-
 /// Persist layout only when it changed.
-fn persist_layout_on_change(
-    app_state: Res<AppState>,
-    mut last_saved: Local<Option<LayoutState>>,
-) {
+fn persist_layout_on_change(app_state: Res<AppState>, mut last_saved: Local<Option<LayoutState>>) {
     let layout = app_state.ui_state.layout.clone();
     if last_saved.as_ref() != Some(&layout) {
         save_layout(&layout);
         *last_saved = Some(layout);
+    }
+}
+
+/// Clamp a slider value through the named joint's own limits.
+fn clamp_joint_value(project: &Project, key: &str, value: f32) -> f32 {
+    let Some((robot_name, joint_name)) = key.split_once('/') else { return value };
+    let Some(robot) = project.robots.iter().find(|r| r.name == robot_name) else { return value };
+    let Some(joint) = robot.joint(joint_name) else { return value };
+    joint.clamped(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn robot_names_are_made_unique() {
+        let existing = vec![Robot { name: "arm".into(), ..Default::default() }];
+        assert_eq!(unique_robot_name(&existing, "arm"), "arm_2");
+        assert_eq!(unique_robot_name(&existing, "leg"), "leg");
+        assert_eq!(unique_robot_name(&[], ""), "robot");
+    }
+
+    #[test]
+    fn import_adds_the_robot_and_seeds_values() {
+        let dir = std::env::temp_dir().join("engineer-import-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.urdf");
+        std::fs::write(
+            &path,
+            r#"<robot name="tiny">
+  <link name="base"><visual><geometry><box size="0.1 0.1 0.1"/></geometry></visual></link>
+  <link name="tip"><visual><geometry><sphere radius="0.05"/></geometry></visual></link>
+  <joint name="j1" type="revolute">
+    <parent link="base"/><child link="tip"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1" upper="1" effort="1" velocity="1"/>
+  </joint>
+</robot>"#,
+        )
+        .unwrap();
+
+        let mut state = AppState::default();
+        let diagnostics = import_urdf_into(&mut state, &path).expect("imports");
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(state.project.robots.len(), 1);
+
+        let mut values = JointValues::default();
+        values.seed_robot(&state.project.robots[0]);
+        assert_eq!(values.get("tiny", "j1"), 0.0);
+
+        // Second import of the same robot gets a fresh name and keys.
+        import_urdf_into(&mut state, &path).unwrap();
+        assert_eq!(state.project.robots[1].name, "tiny_2");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sample_robot_is_bundled_and_findable() {
+        let path = sample_robot_path().expect("sample_arm.urdf should exist in examples/");
+        assert!(path.ends_with("sample_arm.urdf"));
+    }
+
+    #[test]
+    fn joint_edits_clamp_through_limits() {
+        let mut state = AppState::default();
+        let dir = std::env::temp_dir().join("engineer-clamp-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tiny.urdf");
+        std::fs::write(
+            &path,
+            r#"<robot name="tiny">
+  <link name="base"/><link name="tip"/>
+  <joint name="j1" type="revolute">
+    <parent link="base"/><child link="tip"/>
+    <limit lower="-1" upper="1" effort="1" velocity="1"/>
+  </joint>
+</robot>"#,
+        )
+        .unwrap();
+        import_urdf_into(&mut state, &path).unwrap();
+        assert_eq!(clamp_joint_value(&state.project, "tiny/j1", 5.0), 1.0);
+        assert_eq!(clamp_joint_value(&state.project, "tiny/j1", -5.0), -1.0);
+        assert_eq!(clamp_joint_value(&state.project, "nope/j1", 5.0), 5.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

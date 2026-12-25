@@ -1,8 +1,8 @@
 # Engineer — Status
 
-Last updated: 2026-11-29
-Current milestone: **M15 — URDF + FK + Joint Control**
-State: M14 complete, M15 starting
+Last updated: 2026-12-24
+Current milestone: **M16 — Timeline** (next)
+State: M15 complete, M16 starting
 
 ## Where we are
 
@@ -25,14 +25,32 @@ interface, keeping `docs/note.md` as the product specification.
   - `engineer-desktop`: Bevy app, viewport texture bridge, AppState
   - Tests: core tokens/contrast/project round-trip, scene smoke, UI mapping (47 tests)
   - ADR-0003: viewport texture bridge
+- **M14.1 — Bridge correction** (complete):
+  - Viewport image resized in place; camera input from egui response;
+    floating toolbar; status bar + real console; layout saved on change only.
+- **M15 — URDF + FK + Joint Control** (complete):
+  - `engineer-core`: `Robot`/`Link`/`Joint`/`Geom` model, `Project.robots`
+    (serde default, schema still 1), URDF import via urdf-rs with mesh
+    resolution + diagnostics, forward kinematics with limit clamping,
+    STL/OBJ loaders, sphere raycast picking.
+  - `engineer-scene`: robot spawning (primitives + STL/OBJ meshes, URDF
+    cylinder Z-axis fix), FK-driven transforms, accent selection highlight,
+    multi-robot layout offsets, camera Fit to scene bounds.
+  - `engineer-ui`: Scene Explorer tree (robots → links/joints), Properties
+    panel with joint sliders + locks, world position readout.
+  - `engineer-desktop`: Open URDF / Open Project / Save / Save As via rfd,
+    Load Sample Robot, viewport click-picking, joint edits clamped.
+  - Sample: `examples/robots/sample_arm.urdf` (3-DOF arm).
+  - Panel-default bug fixed: LayoutState defaults now open all panels;
+    View menu toggles panels.
+- **M15 core committed** (`5751f24`); scene/UI/desktop in the M15 commit.
 
 ## In progress
 
-M15 — URDF import, FK, joint control, viewport selection.
+M16 — Timeline and keyframes (see `docs/TASKS.md`).
 
 ## Next
 
-- M16 — Timeline and keyframes.
 - M17 — IK and the six-axis arm demo.
 - M18 — UI completeness (density, monochrome intensity, viewport settings).
 

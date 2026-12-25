@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Persisted layout state for the application shell.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayoutState {
     /// Width of the left panel (Scene Explorer) in logical points.
     pub left_width: f32,
@@ -15,6 +15,19 @@ pub struct LayoutState {
     pub right_open: bool,
     /// Whether the bottom panel is open.
     pub bottom_open: bool,
+}
+
+impl Default for LayoutState {
+    fn default() -> Self {
+        Self {
+            left_width: Self::DEFAULT_LEFT_WIDTH,
+            right_width: Self::DEFAULT_RIGHT_WIDTH,
+            bottom_height: Self::DEFAULT_BOTTOM_HEIGHT,
+            left_open: true,
+            right_open: true,
+            bottom_open: true,
+        }
+    }
 }
 
 impl LayoutState {
@@ -42,6 +55,7 @@ mod tests {
         assert!(state.left_width >= 200.0);
         assert!(state.right_width >= 240.0);
         assert!(state.bottom_height >= 120.0);
+        assert!(state.left_open && state.right_open && state.bottom_open);
     }
 
     #[test]

@@ -9,3 +9,4 @@ description = "Engineer 3D scene: camera rig, grid, axes, and scene theming."
 [dependencies]
 engineer-core.workspace = true
 bevy.workspace = true
+glam = "0.33"

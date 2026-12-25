@@ -4,6 +4,7 @@
 //! `CentralPanel` last. Top → status (bottom edge) → console → sides →
 //! central.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use egui::{
@@ -26,6 +27,8 @@ pub enum MenuAction {
     SaveProjectAs,
     ResetLayout,
     LoadSampleRobot,
+    OpenUrdf,
+    OpenSettings,
     Quit,
 }
 
@@ -68,6 +71,29 @@ impl Default for ViewportViewState {
     }
 }
 
+/// Selection as the UI sees it (mirrors the scene's selection resource,
+/// without depending on it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SelectionView {
+    pub robot: Option<String>,
+    pub link: Option<String>,
+    pub joint: Option<String>,
+}
+
+impl SelectionView {
+    pub fn label(&self) -> String {
+        if let Some(joint) = &self.joint {
+            format!("joint {joint}")
+        } else if let Some(link) = &self.link {
+            format!("link {link}")
+        } else if let Some(robot) = &self.robot {
+            format!("robot {robot}")
+        } else {
+            String::new()
+        }
+    }
+}
+
 /// Status bar contents.
 #[derive(Clone, Debug, Default)]
 pub struct StatusInfo {
@@ -84,13 +110,17 @@ pub struct ShellFrame<'a> {
     pub view_state: ViewportViewState,
     pub log_lines: &'a [LogLine],
     pub status: StatusInfo,
+    pub selection: SelectionView,
+    /// Joint values keyed `"{robot}/{joint}"`.
+    pub joint_values: &'a HashMap<String, f32>,
+    /// Joint keys whose sliders are locked.
+    pub joint_locks: &'a HashSet<String>,
 }
 
 /// Output from drawing the shell.
 #[derive(Clone, Debug, Default)]
 pub struct ShellOutput {
     pub menu: MenuAction,
-    pub settings_open: bool,
     /// Logical-pixel rect of the viewport image this frame.
     pub viewport_rect: Option<Rect>,
     /// Left-drag delta (points, y down) for orbiting.
@@ -102,13 +132,18 @@ pub struct ShellOutput {
     /// A clean click on the viewport, as normalised (0..1) coordinates.
     pub viewport_click: Option<egui::Vec2>,
     pub viewport_command: Option<ViewportCommand>,
+    /// Selection requested from Scene Explorer.
+    pub selection_request: Option<SelectionView>,
+    /// (joint key, new value) from a joint slider.
+    pub joint_edit: Option<(String, f32)>,
+    /// Joint key whose lock toggles.
+    pub lock_toggle: Option<String>,
 }
 
 /// Mutable UI state that persists across frames.
 #[derive(Clone, Debug, Default)]
 pub struct UiState {
     pub layout: LayoutState,
-    pub settings_open: bool,
     pub project_path: Option<PathBuf>,
     pub project_dirty: bool,
 }
@@ -123,6 +158,9 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         view_state,
         log_lines,
         status,
+        selection,
+        joint_values,
+        joint_locks,
     } = frame;
 
     // Menu bar — top edge.
@@ -157,7 +195,9 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.left_width)
             .size_range(200.0..=600.0)
             .show(root_ui, |ui| {
-                explorer::draw_explorer(ui, project);
+                if let Some(picked) = explorer::draw_explorer(ui, project, &selection) {
+                    output.selection_request = Some(picked);
+                }
             });
         ui_state.layout.left_width = inner.response.rect.width();
     }
@@ -169,7 +209,9 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.right_width)
             .size_range(240.0..=600.0)
             .show(root_ui, |ui| {
-                properties::draw_properties(ui, project);
+                let props = properties::draw_properties(ui, project, &selection, joint_values, joint_locks);
+                output.joint_edit = props.joint_edit;
+                output.lock_toggle = props.lock_toggle;
             });
         ui_state.layout.right_width = inner.response.rect.width();
     }
@@ -304,6 +346,10 @@ pub fn draw_menu_bar(ui: &mut Ui, ui_state: &mut UiState, project: &Project) -> 
                 ui.close();
             }
             ui.separator();
+            if ui.button("Open URDF…").clicked() {
+                action = MenuAction::OpenUrdf;
+                ui.close();
+            }
             if ui.button("Load Sample Robot").clicked() {
                 action = MenuAction::LoadSampleRobot;
                 ui.close();
@@ -322,12 +368,25 @@ pub fn draw_menu_bar(ui: &mut Ui, ui_state: &mut UiState, project: &Project) -> 
 
         ui.menu_button("Edit", |ui| {
             if ui.button("Settings…").clicked() {
-                ui_state.settings_open = true;
+                action = MenuAction::OpenSettings;
                 ui.close();
             }
         });
 
         ui.menu_button("View", |ui| {
+            let mut left = ui_state.layout.left_open;
+            if ui.checkbox(&mut left, "Scene Explorer").changed() {
+                ui_state.layout.left_open = left;
+            }
+            let mut right = ui_state.layout.right_open;
+            if ui.checkbox(&mut right, "Properties").changed() {
+                ui_state.layout.right_open = right;
+            }
+            let mut bottom = ui_state.layout.bottom_open;
+            if ui.checkbox(&mut bottom, "Console").changed() {
+                ui_state.layout.bottom_open = bottom;
+            }
+            ui.separator();
             if ui.button("Reset Layout").clicked() {
                 action = MenuAction::ResetLayout;
                 ui.close();
@@ -381,5 +440,18 @@ mod tests {
         let state = ViewportViewState::default();
         assert!(!state.orthographic);
         assert!(state.grid_visible && state.axes_visible);
+    }
+
+    #[test]
+    fn selection_labels_name_the_kind() {
+        assert_eq!(SelectionView::default().label(), "");
+        let link = SelectionView { robot: Some("arm".into()), link: Some("tip".into()), joint: None };
+        assert_eq!(link.label(), "link tip");
+        let joint = SelectionView {
+            robot: Some("arm".into()),
+            link: Some("tip".into()),
+            joint: Some("j1".into()),
+        };
+        assert_eq!(joint.label(), "joint j1");
     }
 }

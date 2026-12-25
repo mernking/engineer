@@ -6,6 +6,7 @@
 
 pub mod camera;
 pub mod grid;
+pub mod robot;
 pub mod theme;
 pub mod viewport;
 
@@ -13,6 +14,10 @@ use bevy::prelude::*;
 use bevy::camera::RenderTarget;
 
 pub use camera::{CameraPreset, OrbitCamera, ProjectionMode, WORLD_UP};
+pub use robot::{
+    JointValues, LinkMaterials, LinkNode, RobotScenePlugin, SceneRobots, SceneSelection,
+    robot_offsets, scene_bounds,
+};
 pub use theme::{SceneTheme, ViewportSettings, to_color};
 pub use viewport::ViewportTarget;
 
@@ -34,6 +39,7 @@ impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SceneTheme>()
             .init_resource::<ViewportSettings>()
+            .add_plugins(RobotScenePlugin)
             .add_systems(Update, (sync_camera, grid::draw_grid, grid::draw_axes));
     }
 }

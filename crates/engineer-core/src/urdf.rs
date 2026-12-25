@@ -320,6 +320,32 @@ mod tests {
     }
 
     #[test]
+    fn the_bundled_sample_arm_imports_cleanly() {
+        let xml = include_str!("../../../examples/robots/sample_arm.urdf");
+        let report = import_str(xml, Path::new("examples/robots")).unwrap();
+        let robot = &report.robot;
+        assert_eq!(robot.name, "sample_arm");
+        assert_eq!(robot.links.len(), 5);
+        assert_eq!(robot.movable_joints().len(), 3);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+
+        // Zero pose: tool sits on top of the stack.
+        let transforms = fk::compute(robot, &std::collections::HashMap::new()).unwrap();
+        let tool = transforms["tool_link"].transform_point3(glam::Vec3::ZERO);
+        assert!(tool.z > 1.4, "tool height {}", tool.z);
+        assert!(tool.x.abs() < 1e-5 && tool.y.abs() < 1e-5);
+
+        // Pitching the elbow 90° swings the tool out to +X (rotation about +Y
+        // takes +Z towards +X).
+        let mut values = std::collections::HashMap::new();
+        values.insert("elbow_pitch".to_string(), std::f32::consts::FRAC_PI_2);
+        let transforms = fk::compute(robot, &values).unwrap();
+        let tool = transforms["tool_link"].transform_point3(glam::Vec3::ZERO);
+        assert!(tool.x > 1.0, "tool at {tool}");
+        assert!(tool.y.abs() < 1e-4);
+    }
+
+    #[test]
     fn package_uris_resolve_against_the_urdf_dir() {
         let dir = std::env::temp_dir().join("engineer-pkg-test");
         let pkg_dir = dir.join("mypkg");

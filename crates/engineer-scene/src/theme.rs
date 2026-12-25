@@ -16,6 +16,8 @@ pub struct SceneTheme {
     pub axis_x: Color,
     pub axis_y: Color,
     pub axis_z: Color,
+    /// The user accent, for selection highlighting in the viewport.
+    pub accent: Color,
 }
 
 impl Default for SceneTheme {
@@ -42,6 +44,7 @@ impl SceneTheme {
             axis_x: to_color(tokens.error),
             axis_y: to_color(tokens.success),
             axis_z: to_color(tokens.accent),
+            accent: to_color(tokens.accent),
         }
     }
 }

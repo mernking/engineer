@@ -9,5 +9,6 @@ description = "Engineer interface: egui shell, panels, and theme application."
 [dependencies]
 engineer-core.workspace = true
 egui.workspace = true
+glam = "0.33"
 serde.workspace = true
 serde_json.workspace = true
