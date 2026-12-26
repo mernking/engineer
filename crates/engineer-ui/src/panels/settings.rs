@@ -50,11 +50,14 @@ pub enum SettingsAction {
 pub struct SettingsModel {
     pub page: SettingsPage,
     pub search: String,
-    // Appearance (source depends on editing_project)
+    // Appearance. The write destination follows the final override
+    // checkbox state (see desktop `store_appearance_from_model`).
     pub mode: ThemeMode,
     pub accent_hex: String,
     pub intensity: MonochromeIntensity,
     pub use_project_appearance: bool,
+    /// Override state when the dialog opened (provenance only; the write
+    /// destination is the final checkbox state at Apply time).
     pub editing_project: bool,
     // Layout
     pub density: UiDensity,
@@ -320,10 +323,10 @@ fn draw_general_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
                 &mut model.use_project_appearance,
                 "Use project appearance (theme, accent, intensity)",
             );
-            if model.editing_project {
-                ui.weak("Currently editing this project's appearance. Application settings keep their own values.");
+            if model.use_project_appearance {
+                ui.weak("On Apply/OK these appearance settings are saved to this project. Application settings keep their own values.");
             } else {
-                ui.weak("Application appearance is active. Enable the override, reopen Settings, and projects can carry their own theme.");
+                ui.weak("On Apply/OK these appearance settings are saved as the application appearance. Turn the override on to save them to this project instead.");
             }
         });
 

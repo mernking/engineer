@@ -81,6 +81,73 @@ UI (`engineer-ui` + desktop):
       selection outline strength, rendering quality)
 - [x] Project-level appearance override (explicit opt-in only)
 
+## M19 — C++ programming environment (Phase 3) — next
+
+- [ ] `sdk/cpp/engineer.hpp` JSON-lines client SDK
+- [ ] Universal motor API in core + SDK: every movable joint is a motor
+      (position/velocity/torque modes, limits, enable; prismatic = linear motor)
+- [ ] `engineer-core::programming`: compiler discovery, build, diagnostics, isolated run
+- [ ] Programs panel: file list, editor, Build/Run/Stop, console output
+- [ ] Preferences > Physics skeleton: domain enable switches persisted in
+      `UiPreferences` (domains report "disabled" to tools when off)
+- [ ] Example program + compile/run tests (incl. missing-compiler path)
+
+## M20 — C programming environment (Phase 4)
+
+- [ ] `sdk/c/engineer.h` over the same transport
+- [ ] Editor/compiler C mode, examples, tests
+
+## M21 — Internal AI agent (Phase 5a)
+
+- [ ] `engineer-agent` crate: OpenAI-compatible + Anthropic providers (user API key / env var)
+- [ ] Worker-thread loop; tools dispatched to main thread via channel
+- [ ] Tools: scene/robots/joints/timeline/IK, viewport screenshot (vision), program write/compile/run, project, console
+- [ ] Tools respect domain switches (structured "disabled in Settings" results)
+- [ ] Permission modes Ask/Auto/Full; Preferences > Assistant category
+- [ ] Agent panel tab: transcript, input, Send/Stop, tool-call log
+
+## M22 — CLI + MCP (Phase 5b)
+
+- [ ] `apps/engineer-cli` headless commands on the shared tool registry
+- [ ] `apps/engineer-mcp` stdio MCP server, permission tiers
+
+## M23 — Physics foundation + MuJoCo
+
+- [ ] `PhysicsSolver` trait + shared State/Input types in core
+- [ ] `engineer-mujoco` crate: CPU MuJoCo, URDF→MJCF subset, gravity/contact/actuators
+- [ ] Viewport renders solver state; analytic tests (pendulum, free-fall)
+- [ ] Preferences > Physics > MuJoCo section (enable, timestep, iterations)
+
+## M24 — Project Chrono
+
+- [ ] `engineer-chrono` crate: CPU Chrono core+vehicle subset (no CUDA/MKL)
+- [ ] Gear constraints, mechanism import with diagnostics
+- [ ] Tests: gear ratio, shaft, tracked straight-line
+- [ ] Preferences > Physics > Chrono section (enable, OpenMP threads, timestep)
+
+## M25 — Coupling Chrono ↔ MuJoCo
+
+- [ ] `engineer-coupling`: master clock; stage 1 no-contact sync
+- [ ] Stage 2: iterative force exchange (1 ms macro-step, mocap interface)
+- [ ] Fixture test: hand pushes vehicle payload
+
+## M26 — Firmware lockstep
+
+- [ ] `engineer-firmware`: QEMU lockstep (ESP32 Espressif QEMU / Renode STM32)
+- [ ] PWM→torque, encoder→SPI/UART at 40–200 µs macro-step, virtual clock
+- [ ] Preferences > Physics > Firmware/MCU section (enable, backend, macro-step µs)
+
+## M27 — Multi-physics expansion
+
+- [ ] `engineer-circuit`: ngspice coupling
+- [ ] `engineer-elmer`: FEM slow loop (thermal/EM/structural); preCICE evaluation
+- [ ] `engineer-wear`: Archard + reduced 2D EHL (full 3D TEHL out of scope)
+- [ ] Preferences > Physics sections: Electronics / Thermal-EM / Wear toggles + settings
+
+## M28 — Engineering expansion (Phase 7)
+
+- [ ] Domain crates as they earn their boundary; virtual commissioning presets
+
 ## Future / recorded, not planned yet
 
 - **Explicit egui context** (ADR-0004): never re-enable bevy_egui's

@@ -1,8 +1,8 @@
 # Engineer — Status
 
 Last updated: 2026-12-26
-Current milestone: **M19 — C++ programming environment** (next)
-State: M18 complete, M19 starting
+Current milestone: **M19 — C++ programming environment** (next; plan in `docs/ROADMAP.md`)
+State: M18 complete (incl. Preferences dialog, textured-off default, explorer folders), M19 starting
 
 ## Where we are
 

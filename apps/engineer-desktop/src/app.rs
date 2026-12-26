@@ -881,10 +881,18 @@ fn sync_textured(app_state: &AppState, scene_robots: &mut SceneRobots) {
     }
 }
 
-/// Write a settings edit back to its source (project or preferences),
-/// persist preferences, and refresh the effective theme tokens.
-fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
-    if model.editing_project {
+/// Store the model's appearance in the destination selected by the
+/// model's *final* override state.
+///
+/// The destination must follow `model.use_project_appearance` as left by
+/// the user in the dialog — not the source snapshot taken when the dialog
+/// opened (`editing_project`). Otherwise, toggling the override on in the
+/// dialog writes the edits to application prefs while
+/// `effective_appearance` then reads the (stale) project values, so the
+/// user's edits silently vanish. Symmetrically, toggling it off writes
+/// the visible values to application prefs and leaves the project intact.
+fn store_appearance_from_model(app_state: &mut AppState, model: &SettingsModel) {
+    if model.use_project_appearance {
         app_state.project.appearance.mode = model.mode;
         app_state.project.appearance.accent_hex = model.accent_hex.clone();
         app_state.project.appearance.intensity = model.intensity;
@@ -894,6 +902,12 @@ fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
         app_state.ui_prefs.accent_hex = model.accent_hex.clone();
         app_state.ui_prefs.intensity = model.intensity;
     }
+}
+
+/// Write a settings edit back to its source (project or preferences),
+/// persist preferences, and refresh the effective theme tokens.
+fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
+    store_appearance_from_model(app_state, model);
     app_state.ui_prefs.density = model.density;
     app_state.ui_prefs.grid_contrast = model.grid_contrast;
     app_state.ui_prefs.selection_outline = model.selection_outline;
@@ -1234,6 +1248,52 @@ mod tests {
         state.ui_prefs.use_project_appearance = true;
         let tokens = effective_tokens(&state);
         assert!(tokens.background_primary.relative_luminance() > 0.5, "project light wins with override");
+    }
+
+    #[test]
+    fn toggling_the_override_on_writes_appearance_to_the_project() {
+        // Regression: dialog opened with override off (editing_project=false),
+        // user toggles it on and edits; Apply must write to the project —
+        // the destination is the final checkbox state, not the snapshot.
+        let mut state = AppState::default();
+        state.ui_prefs.mode = ThemeMode::Dark;
+        state.ui_prefs.accent_hex = "#3b82f6".to_string();
+        state.project.appearance.mode = ThemeMode::Light;
+        state.project.appearance.accent_hex = "#22c55e".to_string();
+
+        let mut model = build_settings_model(&state);
+        assert!(!model.editing_project);
+        model.use_project_appearance = true;
+        model.mode = ThemeMode::Light;
+        model.accent_hex = "#ef4444".to_string();
+        store_appearance_from_model(&mut state, &model);
+
+        assert_eq!(state.project.appearance.accent_hex, "#ef4444");
+        assert_eq!(state.project.appearance.mode, ThemeMode::Light);
+        assert_eq!(state.ui_prefs.accent_hex, "#3b82f6", "app prefs untouched");
+        assert!(state.dirty);
+        // And effective tokens now read the project values just written.
+        state.ui_prefs.use_project_appearance = true;
+        assert_eq!(effective_tokens(&state).accent, Rgba::from_hex("#ef4444").unwrap());
+    }
+
+    #[test]
+    fn toggling_the_override_off_writes_appearance_to_prefs() {
+        let mut state = AppState::default();
+        state.ui_prefs.use_project_appearance = true;
+        state.ui_prefs.accent_hex = "#3b82f6".to_string();
+        state.project.appearance.accent_hex = "#22c55e".to_string();
+
+        let mut model = build_settings_model(&state);
+        assert!(model.editing_project);
+        assert_eq!(model.accent_hex, "#22c55e", "model starts from project values");
+        model.use_project_appearance = false;
+        model.accent_hex = "#06b6d4".to_string();
+        store_appearance_from_model(&mut state, &model);
+
+        assert_eq!(state.ui_prefs.accent_hex, "#06b6d4", "visible values preserved in prefs");
+        assert_eq!(state.project.appearance.accent_hex, "#22c55e", "project untouched");
+        assert!(!state.dirty);
     }
 
     #[test]
