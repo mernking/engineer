@@ -191,6 +191,7 @@ fn convert_joint(j: &urdf_rs::Joint, diagnostics: &mut Vec<String>) -> Joint {
     Joint {
         name: j.name.clone(),
         kind,
+        motor_mode: crate::robot::MotorMode::Position,
         parent: j.parent.link.clone(),
         child: j.child.link.clone(),
         origin: origin(&j.origin),

@@ -84,6 +84,7 @@ mod tests {
             joints: vec![Joint {
                 name: "j".into(),
                 kind: JointKind::Fixed,
+                motor_mode: crate::robot::MotorMode::Position,
                 parent: "base".into(),
                 child: "tip".into(),
                 origin: Origin::new([1.0, 0.0, 0.0], [0.0, 0.0, 0.0]),

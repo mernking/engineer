@@ -163,6 +163,7 @@ mod tests {
         Joint {
             name: name.to_string(),
             kind,
+            motor_mode: crate::robot::MotorMode::Position,
             parent: parent.to_string(),
             child: child.to_string(),
             origin,

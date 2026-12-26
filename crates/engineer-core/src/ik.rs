@@ -216,6 +216,7 @@ mod tests {
                 Joint {
                     name: "shoulder".into(),
                     kind: JointKind::Revolute,
+                    motor_mode: crate::robot::MotorMode::Position,
                     parent: "base".into(),
                     child: "upper".into(),
                     origin: Origin::default(),
@@ -227,6 +228,7 @@ mod tests {
                 Joint {
                     name: "elbow".into(),
                     kind: JointKind::Revolute,
+                    motor_mode: crate::robot::MotorMode::Position,
                     parent: "upper".into(),
                     child: "fore".into(),
                     origin: Origin::new([1.0, 0.0, 0.0], [0.0, 0.0, 0.0]),

@@ -7,6 +7,8 @@ pub mod color;
 pub mod fk;
 pub mod ik;
 pub mod mesh;
+pub mod motor;
+pub mod programming;
 pub mod project;
 pub mod raycast;
 pub mod robot;
@@ -18,10 +20,15 @@ pub use color::{Rgba, best_text_on, contrast_ratio, ensure_contrast};
 pub use fk::{FkError, bounding_sphere, compute as forward_kinematics};
 pub use ik::{IkConfig, IkError, IkResult, solve_position as solve_ik_position};
 pub use mesh::{MeshData, MeshError, load_mesh, load_mesh_bytes};
+pub use motor::MotorState;
+pub use programming::{
+    BuildOutcome, Runtime as ProgrammingRuntime, SourceLanguage, build_program, find_compiler,
+    find_on_path,
+};
 pub use project::{Appearance, Project, ProjectError, SCHEMA_VERSION};
 pub use raycast::{PickHit, pick_link};
 pub use robot::{
-    Geom, Inertial, Joint, JointKind, JointLimit, Link, Origin, Robot, Visual,
+    Geom, Inertial, Joint, JointKind, JointLimit, Link, MotorMode, Origin, Robot, Visual,
 };
 pub use theme::{
     DEFAULT_ACCENT_HEX, MonochromeIntensity, SHAPE_CONTRAST_MIN, TEXT_CONTRAST_MIN, ThemeMode,

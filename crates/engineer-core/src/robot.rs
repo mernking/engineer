@@ -185,6 +185,41 @@ impl JointKind {
     }
 }
 
+/// How a joint's motor is driven. Every movable joint is a motor
+/// (revolute/continuous = rotary, prismatic = linear) driven through
+/// this one uniform surface — sliders, SDK, agent, and physics
+/// backends all set modes/commands here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MotorMode {
+    Disabled,
+    #[default]
+    Position,
+    Velocity,
+    Torque,
+}
+
+impl MotorMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            MotorMode::Disabled => "disabled",
+            MotorMode::Position => "position",
+            MotorMode::Velocity => "velocity",
+            MotorMode::Torque => "torque",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "disabled" => Some(MotorMode::Disabled),
+            "position" => Some(MotorMode::Position),
+            "velocity" => Some(MotorMode::Velocity),
+            "torque" => Some(MotorMode::Torque),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JointLimit {
     pub lower: f32,
@@ -211,6 +246,9 @@ pub struct Joint {
     pub damping: f32,
     #[serde(default)]
     pub friction: f32,
+    /// Motor control mode for this joint (position by default).
+    #[serde(default)]
+    pub motor_mode: MotorMode,
 }
 
 fn default_axis() -> [f32; 3] {
@@ -218,6 +256,11 @@ fn default_axis() -> [f32; 3] {
 }
 
 impl Joint {
+    /// Every movable joint is a motor; fixed joints are not.
+    pub fn is_motor(&self) -> bool {
+        self.kind.is_movable()
+    }
+
     /// The axis as a unit vector; falls back to +X for a zero axis.
     pub fn axis_unit(&self) -> glam::Vec3 {
         let axis = glam::Vec3::from_array(self.axis);
@@ -353,6 +396,7 @@ mod tests {
         Joint {
             name: name.to_string(),
             kind: JointKind::Revolute,
+            motor_mode: MotorMode::Position,
             parent: parent.to_string(),
             child: child.to_string(),
             origin: Origin::default(),

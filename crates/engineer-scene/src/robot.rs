@@ -550,6 +550,7 @@ mod tests {
             joints: vec![Joint {
                 name: "j1".into(),
                 kind: JointKind::Revolute,
+                motor_mode: engineer_core::MotorMode::Position,
                 parent: "base".into(),
                 child: "tip".into(),
                 origin: Origin::new([0.0, 0.0, 0.5], [0.0, 0.0, 0.0]),
@@ -628,6 +629,7 @@ mod tests {
         robot.joints.push(Joint {
             name: "mount".into(),
             kind: JointKind::Fixed,
+            motor_mode: engineer_core::MotorMode::Position,
             parent: "tip".into(),
             child: "tool".into(),
             origin: Origin::new([0.4, 0.0, 0.0], [0.0, 0.0, 0.0]),

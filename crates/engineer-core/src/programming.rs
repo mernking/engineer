@@ -1,0 +1,560 @@
+//! Robot programming: compiler discovery/build + the simulation runtime
+//! protocol spoken with compiled C/C++ programs.
+//!
+//! Programs run as isolated child processes (never in-process) and talk
+//! JSON-lines over the child's stdin/stdout. [`Runtime`] is the host
+//! side: pure request/response handling over the robot model, so it is
+//! testable headless and reusable by the desktop, CLI, and agent.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+use crate::motor::MotorState;
+use crate::robot::{Joint, MotorMode, Robot};
+
+/// A robot programming language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceLanguage {
+    Cpp,
+    C,
+}
+
+impl SourceLanguage {
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceLanguage::Cpp => "C++",
+            SourceLanguage::C => "C",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            SourceLanguage::Cpp => "cpp",
+            SourceLanguage::C => "c",
+        }
+    }
+
+    pub fn std_flag(self) -> &'static str {
+        match self {
+            SourceLanguage::Cpp => "-std=c++17",
+            SourceLanguage::C => "-std=c11",
+        }
+    }
+
+    fn env_var(self) -> &'static str {
+        match self {
+            SourceLanguage::Cpp => "ENGINEER_CPP_COMPILER",
+            SourceLanguage::C => "ENGINEER_C_COMPILER",
+        }
+    }
+
+    fn candidates(self) -> &'static [&'static str] {
+        match self {
+            SourceLanguage::Cpp => &["clang++", "g++", "c++"],
+            SourceLanguage::C => &["clang", "gcc", "cc"],
+        }
+    }
+}
+
+/// Find an executable by name on PATH (no external `which` dependency).
+pub fn find_on_path(program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        let p = PathBuf::from(program);
+        return p.exists().then_some(p);
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Locate a compiler for `language` (env override first, then PATH).
+pub fn find_compiler(language: SourceLanguage) -> Option<PathBuf> {
+    if let Ok(override_path) = std::env::var(language.env_var()) {
+        if !override_path.is_empty() {
+            if let Some(found) = find_on_path(&override_path) {
+                return Some(found);
+            }
+        }
+    }
+    language.candidates().iter().find_map(|c| find_on_path(c))
+}
+
+#[derive(Clone, Debug)]
+pub struct BuildOutcome {
+    pub success: bool,
+    pub output_path: Option<PathBuf>,
+    /// Compiler stdout+stderr (diagnostics), trimmed.
+    pub diagnostics: String,
+    pub compiler: String,
+}
+
+/// Compile `source` into `output_dir`, with `include_dir` on the include path.
+pub fn build_program(
+    language: SourceLanguage,
+    source: &Path,
+    output_dir: &Path,
+    include_dir: &Path,
+) -> BuildOutcome {
+    let Some(compiler) = find_compiler(language) else {
+        return BuildOutcome {
+            success: false,
+            output_path: None,
+            diagnostics: format!(
+                "No {} compiler found (tried {}). Install clang or gcc, or set {}.",
+                language.label(),
+                language.candidates().join(", "),
+                language.env_var()
+            ),
+            compiler: String::new(),
+        };
+    };
+    let compiler_name = compiler.to_string_lossy().into_owned();
+
+    if let Err(e) = std::fs::create_dir_all(output_dir) {
+        return BuildOutcome {
+            success: false,
+            output_path: None,
+            diagnostics: format!("Could not create build directory {}: {e}", output_dir.display()),
+            compiler: compiler_name,
+        };
+    }
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "program".to_string());
+    let exe_name = if cfg!(windows) { format!("{stem}.exe") } else { stem };
+    let output_path = output_dir.join(exe_name);
+
+    let output = Command::new(&compiler)
+        .arg(language.std_flag())
+        .arg("-O2")
+        .arg(format!("-I{}", include_dir.display()))
+        .arg(source)
+        .arg("-o")
+        .arg(&output_path)
+        .output();
+
+    match output {
+        Ok(out) => {
+            let mut diagnostics = String::from_utf8_lossy(&out.stdout).into_owned();
+            diagnostics.push_str(&String::from_utf8_lossy(&out.stderr));
+            let success = out.status.success() && output_path.exists();
+            BuildOutcome {
+                success,
+                output_path: success.then_some(output_path),
+                diagnostics: diagnostics.trim().to_string(),
+                compiler: compiler_name,
+            }
+        }
+        Err(e) => BuildOutcome {
+            success: false,
+            output_path: None,
+            diagnostics: format!("Failed to run compiler: {e}"),
+            compiler: compiler_name,
+        },
+    }
+}
+
+/// Host side of the programming protocol: owns robot motor states and
+/// answers JSON-lines requests from compiled programs.
+#[derive(Clone, Debug)]
+pub struct Runtime {
+    robots: Vec<Robot>,
+    /// Keyed `"{robot}/{joint}"`.
+    motors: HashMap<String, MotorState>,
+    time: f64,
+    logs: Vec<String>,
+}
+
+impl Runtime {
+    pub fn new(robots: Vec<Robot>) -> Self {
+        let mut motors = HashMap::new();
+        for robot in &robots {
+            for joint in robot.movable_joints() {
+                motors.insert(
+                    format!("{}/{}", robot.name, joint.name),
+                    MotorState::new(joint),
+                );
+            }
+        }
+        Self { robots, motors, time: 0.0, logs: Vec::new() }
+    }
+
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// Joint positions keyed `"{robot}/{joint}"` (for FK/host sync).
+    pub fn joint_values(&self) -> HashMap<String, f32> {
+        self.motors.iter().map(|(k, m)| (k.clone(), m.position)).collect()
+    }
+
+    /// Drain log messages sent by programs via the `log` command.
+    pub fn take_logs(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.logs)
+    }
+
+    /// Advance velocity-mode motors and the runtime clock.
+    pub fn step(&mut self, dt: f32) {
+        self.time += dt as f64;
+        let robots = self.robots.clone();
+        for robot in &robots {
+            for joint in robot.movable_joints() {
+                let key = format!("{}/{}", robot.name, joint.name);
+                if let Some(state) = self.motors.get_mut(&key) {
+                    state.step(joint, dt);
+                }
+            }
+        }
+    }
+
+    /// Handle one JSON-lines request; always returns a JSON response line.
+    pub fn handle_line(&mut self, line: &str) -> String {
+        let request: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({ "ok": false, "error": format!("invalid request: {e}") })
+                    .to_string();
+            }
+        };
+        let cmd = request.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        let response = match cmd {
+            "set_joint" => self.cmd_set_joint(&request, false),
+            "get_joint" => self.cmd_get_joint(&request),
+            "set_motor_mode" => self.cmd_set_motor_mode(&request),
+            "set_velocity" => self.cmd_set_velocity(&request),
+            "set_torque" => self.cmd_set_torque(&request),
+            "set_motor_enabled" => self.cmd_set_motor_enabled(&request),
+            "get_motor" => self.cmd_get_motor(&request),
+            "list_joints" => self.cmd_list_joints(&request),
+            "get_time" => json!({ "ok": true, "time": self.time }),
+            "log" => {
+                let message = request
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                self.logs.push(message);
+                json!({ "ok": true })
+            }
+            _ => json!({ "ok": false, "error": format!("unknown command '{cmd}'") }),
+        };
+        response.to_string()
+    }
+
+    fn key(request: &Value) -> Option<String> {
+        let robot = request.get("robot")?.as_str()?;
+        let joint = request.get("joint")?.as_str()?;
+        Some(format!("{robot}/{joint}"))
+    }
+
+    fn find_joint<'a>(&'a self, key: &str) -> Option<&'a Joint> {
+        let (robot_name, joint_name) = key.split_once('/')?;
+        self.robots
+            .iter()
+            .find(|r| r.name == robot_name)?
+            .joint(joint_name)
+    }
+
+    fn motor_error(&self, key: &str) -> Option<Value> {
+        if self.find_joint(key).is_none() {
+            let (robot, joint) = key.split_once('/').unwrap_or((key, ""));
+            return Some(json!({ "ok": false, "error": format!("unknown joint '{joint}' on robot '{robot}'") }));
+        }
+        if !self.motors.contains_key(key) {
+            return Some(json!({ "ok": false, "error": format!("joint '{key}' is not a motor (fixed joints cannot be driven)") }));
+        }
+        None
+    }
+
+    fn cmd_set_joint(&mut self, request: &Value, _unused: bool) -> Value {
+        let Some(key) = Self::key(request) else {
+            return json!({ "ok": false, "error": "missing robot/joint" });
+        };
+        if let Some(err) = self.motor_error(&key) {
+            return err;
+        }
+        let Some(value) = request.get("value").and_then(|v| v.as_f64()) else {
+            return json!({ "ok": false, "error": "missing numeric value" });
+        };
+        let joint = self.find_joint(&key).expect("checked").clone();
+        let state = self.motors.get_mut(&key).expect("checked");
+        if !state.enabled {
+            return json!({ "ok": false, "error": format!("motor '{key}' is disabled") });
+        }
+        if state.mode != MotorMode::Position {
+            return json!({
+                "ok": false,
+                "error": format!("motor '{key}' is in {} mode; use its command or switch to position mode", state.mode.label())
+            });
+        }
+        let clamped = state.set_position(&joint, value as f32);
+        json!({ "ok": true, "value": clamped })
+    }
+
+    fn cmd_get_joint(&self, request: &Value) -> Value {
+        let Some(key) = Self::key(request) else {
+            return json!({ "ok": false, "error": "missing robot/joint" });
+        };
+        if let Some(err) = self.motor_error(&key) {
+            return err;
+        }
+        let position = self.motors[&key].position;
+        json!({ "ok": true, "value": position })
+    }
+
+    fn cmd_set_motor_mode(&mut self, request: &Value) -> Value {
+        let Some(key) = Self::key(request) else {
+            return json!({ "ok": false, "error": "missing robot/joint" });
+        };
+        if let Some(err) = self.motor_error(&key) {
+            return err;
+        }
+        let Some(mode_name) = request.get("mode").and_then(|v| v.as_str()) else {
+            return json!({ "ok": false, "error": "missing mode" });
+        };
+        let Some(mode) = MotorMode::from_name(mode_name) else {
+            return json!({ "ok": false, "error": format!("unknown motor mode '{mode_name}'") });
+        };
+        self.motors.get_mut(&key).expect("checked").mode = mode;
+        json!({ "ok": true, "mode": mode.label() })
+    }
+
+    fn cmd_set_velocity(&mut self, request: &Value) -> Value {
+        self.cmd_set_motor_value(request, "velocity")
+    }
+
+    fn cmd_set_torque(&mut self, request: &Value) -> Value {
+        self.cmd_set_motor_value(request, "torque")
+    }
+
+    fn cmd_set_motor_value(&mut self, request: &Value, field: &str) -> Value {
+        let Some(key) = Self::key(request) else {
+            return json!({ "ok": false, "error": "missing robot/joint" });
+        };
+        if let Some(err) = self.motor_error(&key) {
+            return err;
+        }
+        let Some(value) = request.get("value").and_then(|v| v.as_f64()) else {
+            return json!({ "ok": false, "error": "missing numeric value" });
+        };
+        let state = self.motors.get_mut(&key).expect("checked");
+        if field == "velocity" {
+            state.velocity = value as f32;
+            json!({ "ok": true, "velocity": state.velocity })
+        } else {
+            state.torque = value as f32;
+            json!({ "ok": true, "torque": state.torque })
+        }
+    }
+
+    fn cmd_set_motor_enabled(&mut self, request: &Value) -> Value {
+        let Some(key) = Self::key(request) else {
+            return json!({ "ok": false, "error": "missing robot/joint" });
+        };
+        if let Some(err) = self.motor_error(&key) {
+            return err;
+        }
+        let enabled = request.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+        self.motors.get_mut(&key).expect("checked").enabled = enabled;
+        json!({ "ok": true, "enabled": enabled })
+    }
+
+    fn cmd_get_motor(&self, request: &Value) -> Value {
+        let Some(key) = Self::key(request) else {
+            return json!({ "ok": false, "error": "missing robot/joint" });
+        };
+        if let Some(err) = self.motor_error(&key) {
+            return err;
+        }
+        let state = &self.motors[&key];
+        json!({
+            "ok": true,
+            "mode": state.mode.label(),
+            "position": state.position,
+            "velocity": state.velocity,
+            "torque": state.torque,
+            "enabled": state.enabled,
+        })
+    }
+
+    fn cmd_list_joints(&self, request: &Value) -> Value {
+        let Some(robot_name) = request.get("robot").and_then(|v| v.as_str()) else {
+            return json!({ "ok": false, "error": "missing robot" });
+        };
+        let Some(robot) = self.robots.iter().find(|r| r.name == robot_name) else {
+            return json!({ "ok": false, "error": format!("unknown robot '{robot_name}'") });
+        };
+        let joints: Vec<Value> = robot
+            .joints
+            .iter()
+            .map(|joint| {
+                let key = format!("{}/{}", robot.name, joint.name);
+                match self.motors.get(&key) {
+                    Some(state) => json!({
+                        "name": joint.name,
+                        "kind": joint.kind.label(),
+                        "motor": true,
+                        "mode": state.mode.label(),
+                        "position": state.position,
+                        "enabled": state.enabled,
+                    }),
+                    None => json!({
+                        "name": joint.name,
+                        "kind": joint.kind.label(),
+                        "motor": false,
+                    }),
+                }
+            })
+            .collect();
+        json!({ "ok": true, "joints": joints })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::robot::{Geom, Joint, JointKind, JointLimit, Link, Origin, Visual};
+
+    fn robot() -> Robot {
+        let link = |name: &str| Link {
+            name: name.to_string(),
+            visuals: vec![Visual::new(Geom::Sphere { radius: 0.05 })],
+            collision: None,
+            inertial: None,
+        };
+        Robot {
+            name: "arm".into(),
+            links: vec![link("base"), link("tip")],
+            joints: vec![
+                Joint {
+                    name: "shoulder".into(),
+                    kind: JointKind::Revolute,
+                    parent: "base".into(),
+                    child: "tip".into(),
+                    origin: Origin::default(),
+                    axis: [0.0, 0.0, 1.0],
+                    limit: Some(JointLimit { lower: -1.0, upper: 1.0, effort: 10.0, velocity: 2.0 }),
+                    damping: 0.0,
+                    friction: 0.0,
+                    motor_mode: MotorMode::Position,
+                },
+                Joint {
+                    name: "mount".into(),
+                    kind: JointKind::Fixed,
+                    parent: "tip".into(),
+                    child: "base".into(),
+                    origin: Origin::default(),
+                    axis: [1.0, 0.0, 0.0],
+                    limit: None,
+                    damping: 0.0,
+                    friction: 0.0,
+                    motor_mode: MotorMode::Position,
+                },
+            ],
+        }
+    }
+
+    fn call(runtime: &mut Runtime, request: Value) -> Value {
+        serde_json::from_str(&runtime.handle_line(&request.to_string())).unwrap()
+    }
+
+    #[test]
+    fn set_and_get_joint_round_trip_with_clamping() {
+        let mut runtime = Runtime::new(vec![robot()]);
+        let r = call(&mut runtime, json!({"cmd":"set_joint","robot":"arm","joint":"shoulder","value":5.0}));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["value"], 1.0, "clamped to limit");
+        let r = call(&mut runtime, json!({"cmd":"get_joint","robot":"arm","joint":"shoulder"}));
+        assert_eq!(r["value"], 1.0);
+    }
+
+    #[test]
+    fn fixed_joints_are_not_motors() {
+        let mut runtime = Runtime::new(vec![robot()]);
+        let r = call(&mut runtime, json!({"cmd":"set_joint","robot":"arm","joint":"mount","value":1.0}));
+        assert_eq!(r["ok"], false);
+        assert!(r["error"].as_str().unwrap().contains("not a motor"));
+    }
+
+    #[test]
+    fn velocity_mode_integrates_on_step() {
+        let mut runtime = Runtime::new(vec![robot()]);
+        assert_eq!(call(&mut runtime, json!({"cmd":"set_motor_mode","robot":"arm","joint":"shoulder","mode":"velocity"}))["ok"], true);
+        // set_joint is rejected in velocity mode
+        let r = call(&mut runtime, json!({"cmd":"set_joint","robot":"arm","joint":"shoulder","value":0.5}));
+        assert_eq!(r["ok"], false);
+        assert_eq!(call(&mut runtime, json!({"cmd":"set_velocity","robot":"arm","joint":"shoulder","value":0.5}))["ok"], true);
+        runtime.step(1.0);
+        let r = call(&mut runtime, json!({"cmd":"get_motor","robot":"arm","joint":"shoulder"}));
+        assert_eq!(r["mode"], "velocity");
+        assert_eq!(r["position"], 0.5);
+    }
+
+    #[test]
+    fn disabled_motor_rejects_commands() {
+        let mut runtime = Runtime::new(vec![robot()]);
+        call(&mut runtime, json!({"cmd":"set_motor_enabled","robot":"arm","joint":"shoulder","enabled":false}));
+        let r = call(&mut runtime, json!({"cmd":"set_joint","robot":"arm","joint":"shoulder","value":0.5}));
+        assert_eq!(r["ok"], false);
+        assert!(r["error"].as_str().unwrap().contains("disabled"));
+    }
+
+    #[test]
+    fn list_joints_marks_motors() {
+        let mut runtime = Runtime::new(vec![robot()]);
+        let r = call(&mut runtime, json!({"cmd":"list_joints","robot":"arm"}));
+        let joints = r["joints"].as_array().unwrap();
+        assert_eq!(joints.len(), 2);
+        assert_eq!(joints[0]["motor"], true);
+        assert_eq!(joints[1]["motor"], false);
+    }
+
+    #[test]
+    fn log_and_unknown_and_malformed() {
+        let mut runtime = Runtime::new(vec![robot()]);
+        assert_eq!(call(&mut runtime, json!({"cmd":"log","message":"hello"}))["ok"], true);
+        assert_eq!(runtime.take_logs(), vec!["hello".to_string()]);
+        let r = call(&mut runtime, json!({"cmd":"nope"}));
+        assert_eq!(r["ok"], false);
+        let bad = runtime.handle_line("{ not json");
+        let parsed: Value = serde_json::from_str(&bad).unwrap();
+        assert_eq!(parsed["ok"], false);
+    }
+
+    #[test]
+    fn compiler_detection_matches_path() {
+        if find_on_path("clang++").is_some() || find_on_path("g++").is_some() {
+            assert!(find_compiler(SourceLanguage::Cpp).is_some());
+        }
+    }
+
+    #[test]
+    fn builds_a_hello_program_and_reports_errors() {
+        if find_compiler(SourceLanguage::Cpp).is_none() {
+            return; // no compiler on this machine; detection path covered above
+        }
+        let dir = std::env::temp_dir().join("engineer-build-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("hello.cpp");
+        std::fs::write(&src, "#include <cstdio>\nint main(){ std::printf(\"hi\\n\"); return 0; }\n").unwrap();
+        let out = build_program(SourceLanguage::Cpp, &src, &dir, &dir);
+        assert!(out.success, "diagnostics: {}", out.diagnostics);
+        assert!(out.output_path.unwrap().exists());
+
+        let bad = dir.join("bad.cpp");
+        std::fs::write(&bad, "int main( { broken").unwrap();
+        let out = build_program(SourceLanguage::Cpp, &bad, &dir, &dir);
+        assert!(!out.success);
+        assert!(out.diagnostics.contains("error"), "diagnostics: {}", out.diagnostics);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
