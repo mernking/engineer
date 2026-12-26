@@ -76,13 +76,14 @@ pub fn sync_camera(
 }
 
 /// Spawn the two cameras and a light. Called once from the desktop startup.
+/// Returns the window camera entity (the egui host).
 pub fn spawn_scene_cameras(
     commands: &mut Commands,
     viewport_image: Handle<Image>,
-) {
+) -> Entity {
     // The window camera exists so egui has something to draw on. It sees no
     // 3D geometry: the viewport camera draws all of it into the texture.
-    commands.spawn((
+    let window_camera = commands.spawn((
         WindowCamera,
         Camera3d::default(),
         Camera {
@@ -92,7 +93,7 @@ pub fn spawn_scene_cameras(
         },
         bevy::camera::visibility::RenderLayers::none(),
         Transform::default(),
-    ));
+    )).id();
 
     let orbit = OrbitCamera::default();
     commands.spawn((
@@ -131,4 +132,6 @@ pub fn spawn_scene_cameras(
         },
         Transform::from_xyz(-6.0, 4.0, 3.0).looking_at(Vec3::ZERO, WORLD_UP),
     ));
+
+    window_camera
 }

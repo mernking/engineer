@@ -83,9 +83,9 @@ UI (`engineer-ui` + desktop):
 
 ## Future / recorded, not planned yet
 
-- **bevy_render surface-format patch** (`vendor/bevy_render`, ADR-0004):
-  remove when Bevy or bevy_egui fixes format selection upstream.
-  Re-apply deliberately at every Bevy bump.
+- **Explicit egui context** (ADR-0004): never re-enable bevy_egui's
+  auto-create primary context while we have two cameras — it attaches
+  to the first-found camera by archetype order.
 - **Disk pressure**: `target/` reached 25G on the dev machine (100% disk).
   Duplicate-hash artifacts pruned via `/tmp/opencode/prune_deps.py`
   (keep 2 newest per crate). Re-run when builds start failing.

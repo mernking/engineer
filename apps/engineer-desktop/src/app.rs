@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
+use bevy_egui::{
+    EguiContext, EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass,
+    PrimaryEguiContext, egui,
+};
 use engineer_core::{
     Geom, IkConfig, MeshData, Project, Robot, ThemeMode, ThemeTokens, import_urdf_file,
     load_mesh, solve_ik_position,
@@ -93,6 +96,13 @@ impl Plugin for DesktopPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AppState>()
             .add_plugins((EguiPlugin::default(), ScenePlugin))
+            // We attach the primary egui context explicitly (setup_cameras).
+            // Auto-create would attach it to the first-found camera, which
+            // depends on archetype ordering and can pick the viewport camera.
+            .insert_resource(EguiGlobalSettings {
+                auto_create_primary_context: false,
+                ..default()
+            })
             .insert_resource(ClearColor(Color::BLACK))
             .add_systems(
                 Startup,
@@ -103,13 +113,17 @@ impl Plugin for DesktopPlugin {
     }
 }
 
-/// Spawn the window + viewport cameras once the viewport image exists.
+/// Spawn the window + viewport cameras once the viewport image exists, and
+/// attach the primary egui context to the window camera explicitly.
 fn setup_cameras(mut commands: Commands, target: Res<ViewportTarget>) {
     let handle = target
         .image()
         .cloned()
         .expect("viewport image created by init_viewport_image");
-    spawn_scene_cameras(&mut commands, handle);
+    let window_camera = spawn_scene_cameras(&mut commands, handle);
+    commands
+        .entity(window_camera)
+        .insert((EguiContext::default(), PrimaryEguiContext));
 }
 
 /// Initialize app state from persisted layout.

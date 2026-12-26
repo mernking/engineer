@@ -47,14 +47,3 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
-
-# Engineer patch: prefer Rgba8UnormSrgb surfaces (bevy_egui hardcodes an
-# RGBA8 pipeline; upstream bevy takes the first sRGB format in driver caps
-# order, which is BGRA-first on Mesa/llvmpipe). See docs/adr/0004.
-# bevy_egui is patched the same day to derive its pipeline format from the
-# actual render target, which fixes BGRA-only surfaces (llvmpipe/Xwayland
-# exposes no RGBA8 surface at all). Both patches are belt and suspenders
-# for the same root cause; see ADR-0004.
-[patch.crates-io]
-bevy_render = { path = "vendor/bevy_render" }
-bevy_egui = { path = "vendor/bevy_egui" }
