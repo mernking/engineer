@@ -8,7 +8,7 @@
 use egui::{CollapsingHeader, Color32, Grid, RichText, ScrollArea, Slider, Ui};
 use engineer_core::{MonochromeIntensity, Rgba, ThemeMode, ThemeTokens, DEFAULT_ACCENT_HEX};
 
-use crate::layout::{RenderingQuality, UiDensity};
+use crate::layout::{DomainToggles, RenderingQuality, UiDensity};
 
 /// Which preferences page is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,16 +17,23 @@ pub enum SettingsPage {
     General,
     Layout,
     Graphics,
+    Physics,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 3] = [SettingsPage::General, SettingsPage::Layout, SettingsPage::Graphics];
+    pub const ALL: [SettingsPage; 4] = [
+        SettingsPage::General,
+        SettingsPage::Layout,
+        SettingsPage::Graphics,
+        SettingsPage::Physics,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             SettingsPage::General => "General",
             SettingsPage::Layout => "Layout",
             SettingsPage::Graphics => "Graphics",
+            SettingsPage::Physics => "Physics",
         }
     }
 }
@@ -70,6 +77,7 @@ pub struct SettingsModel {
     pub overlay_opacity: f32,
     pub rendering_quality: RenderingQuality,
     pub textured_materials: bool,
+    pub domains: DomainToggles,
     // Profiles (runtime only)
     pub profiles: Vec<String>,
     pub profile_name: String,
@@ -106,6 +114,9 @@ impl SettingsModel {
                 self.rendering_quality = RenderingQuality::Medium;
                 self.textured_materials = false;
             }
+            SettingsPage::Physics => {
+                self.domains = DomainToggles::default();
+            }
         }
     }
 }
@@ -138,6 +149,10 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
         ui.vertical(|ui| {
             ui.weak("WORKSPACE");
             for page in SettingsPage::ALL {
+                if page == SettingsPage::Physics {
+                    ui.add_space(6.0);
+                    ui.weak("PHYSICS");
+                }
                 if !model.search.is_empty()
                     && !page.label().to_lowercase().contains(&model.search.to_lowercase())
                 {
@@ -163,6 +178,7 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
                     SettingsPage::General => draw_general_page(ui, model),
                     SettingsPage::Layout => draw_layout_page(ui, model),
                     SettingsPage::Graphics => draw_graphics_page(ui, model),
+                    SettingsPage::Physics => draw_physics_page(ui, model),
                 };
                 if page_action != SettingsAction::None {
                     action = page_action;
@@ -420,6 +436,41 @@ fn draw_graphics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction 
     SettingsAction::None
 }
 
+fn draw_physics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
+    ui.heading("Physics domains");
+    ui.weak("A disabled domain is not loaded or stepped, and tools report it as disabled in Settings. Turn off heavy domains (thermal, MCU, electronics) on weak hardware and keep the rest.");
+    ui.add_space(6.0);
+
+    let rows: [(&str, &str, &mut bool); 8] = [
+        ("Kinematics", "forward kinematics (always available)", &mut model.domains.kinematics),
+        ("MuJoCo", "articulated robots and humanoids (M23)", &mut model.domains.mujoco),
+        ("Chrono", "gears, powertrains, tracked vehicles (M24)", &mut model.domains.chrono),
+        ("Coupling", "Chrono <-> MuJoCo co-simulation (M25)", &mut model.domains.coupling),
+        ("Firmware / MCU", "QEMU lockstep firmware (M26)", &mut model.domains.firmware),
+        ("Electronics", "ngspice circuits (M27)", &mut model.domains.electronics),
+        ("Thermal / EM", "Elmer FEM fields (M27)", &mut model.domains.thermal),
+        ("Wear", "Archard wear + reduced EHL (M27)", &mut model.domains.wear),
+    ];
+    for (label, hint, enabled) in rows {
+        ui.horizontal(|ui| {
+            ui.checkbox(enabled, label);
+            ui.weak(hint);
+        });
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button("Minimal (kinematics only)").clicked() {
+            model.domains = DomainToggles::default();
+        }
+        if ui.button("All on").clicked() {
+            model.domains = DomainToggles::all_on();
+        }
+    });
+
+    SettingsAction::None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +493,7 @@ mod tests {
             overlay_opacity: 0.85,
             rendering_quality: RenderingQuality::Medium,
             textured_materials: false,
+            domains: DomainToggles::default(),
             profiles: vec![],
             profile_name: String::new(),
             selected_profile: None,

@@ -200,3 +200,26 @@ Acceptance: app launches, loads robot.urdf, displays robot, sliders move joints.
 - Scene Explorer: each imported URDF is a folder (painted folder icon)
   containing its links/joints, file-manager style.
 - Tests: 125 total (core 74, scene 22, ui 16, desktop 13), zero warnings.
+
+## M19 — C++ Programming Environment (done)
+- Universal motor model in core: every movable joint is a motor
+  (`MotorMode` disabled/position/velocity/torque on `Joint`,
+  `MotorState` with limit+velocity-cap clamped integration). Prismatic
+  joints are linear motors of the same shape; fixed joints explicitly
+  are not motors.
+- `engineer-core::programming`: compiler discovery (env override +
+  PATH), `build_program` with structured diagnostics, and `Runtime` —
+  the host side of the JSON-lines protocol (`set_joint`, `get_joint`,
+  motor mode/velocity/torque/enable, `list_joints`, `log`, `get_time`).
+- `sdk/cpp/engineer.hpp`: header-only C++ client; programs run as
+  isolated child processes over stdio pipes. `examples/programs/
+  demo_arm.cpp` drives the sample arm. Integration test compiles it
+  with the real clang++ and runs it against `Runtime` over pipes.
+- Desktop Programs panel (right-panel tab): file list, code editor
+  (egui code_editor), Build/Run/Stop on background threads with
+  poll-based completion; joint values and program logs stream into
+  the viewport and console live. Demo program seeded automatically.
+- Preferences > Physics skeleton: per-domain enable switches
+  (Kinematics/MuJoCo/Chrono/Coupling/Firmware/Electronics/Thermal/
+  Wear) persisted in `UiPreferences`, with Minimal/All-on presets.
+- Tests: 141 total (core 87, scene 22, ui 17, desktop 15).

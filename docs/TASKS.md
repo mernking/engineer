@@ -81,16 +81,16 @@ UI (`engineer-ui` + desktop):
       selection outline strength, rendering quality)
 - [x] Project-level appearance override (explicit opt-in only)
 
-## M19 — C++ programming environment (Phase 3) — next
+## M19 — C++ programming environment (Phase 3) — done (pending final verification commit)
 
-- [ ] `sdk/cpp/engineer.hpp` JSON-lines client SDK
-- [ ] Universal motor API in core + SDK: every movable joint is a motor
+- [x] `sdk/cpp/engineer.hpp` JSON-lines client SDK
+- [x] Universal motor API in core + SDK: every movable joint is a motor
       (position/velocity/torque modes, limits, enable; prismatic = linear motor)
-- [ ] `engineer-core::programming`: compiler discovery, build, diagnostics, isolated run
-- [ ] Programs panel: file list, editor, Build/Run/Stop, console output
-- [ ] Preferences > Physics skeleton: domain enable switches persisted in
+- [x] `engineer-core::programming`: compiler discovery, build, diagnostics, isolated run
+- [x] Programs panel: file list, editor, Build/Run/Stop, console output
+- [x] Preferences > Physics skeleton: domain enable switches persisted in
       `UiPreferences` (domains report "disabled" to tools when off)
-- [ ] Example program + compile/run tests (incl. missing-compiler path)
+- [x] Example program + compile/run tests (incl. missing-compiler path)
 
 ## M20 — C programming environment (Phase 4)
 

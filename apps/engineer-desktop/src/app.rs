@@ -1,7 +1,11 @@
 //! The main Bevy application setup and systems.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
 use bevy_egui::{
@@ -9,8 +13,9 @@ use bevy_egui::{
     PrimaryEguiContext, egui,
 };
 use engineer_core::{
-    DEFAULT_ACCENT_HEX, Geom, IkConfig, MeshData, MonochromeIntensity, Project, Rgba, Robot,
-    ThemeMode, ThemeTokens, import_urdf_file, load_mesh, solve_ik_position,
+    BuildOutcome, DEFAULT_ACCENT_HEX, Geom, IkConfig, MeshData, MonochromeIntensity,
+    ProgrammingRuntime, Project, Rgba, Robot, SourceLanguage, ThemeMode, ThemeTokens,
+    build_program, import_urdf_file, load_mesh, solve_ik_position,
 };
 use engineer_scene::{
     CameraPreset, IkTarget, JointValues, LinkNode, OrbitCamera, ProjectionMode, ScenePlugin,
@@ -18,9 +23,10 @@ use engineer_scene::{
     scene_bounds, spawn_scene_cameras,
 };
 use engineer_ui::{
-    IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction, SelectionView, SettingsAction,
-    SettingsModel, ShellFrame, StatusInfo, TimelineCommand, TimelineView, UiPreferences, UiState,
-    ViewportCommand, ViewportViewState, draw_settings as ui_draw_settings, draw_shell,
+    IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction, ProgramCommand, ProgramsView,
+    SelectionView, SettingsAction, SettingsModel, ShellFrame, StatusInfo, TimelineCommand,
+    TimelineView, UiPreferences, UiState, ViewportCommand, ViewportViewState,
+    draw_settings as ui_draw_settings, draw_shell,
 };
 
 use crate::bridge::{init_viewport_image, physical_size};
@@ -58,6 +64,33 @@ pub struct AppState {
     pub ui_prefs: UiPreferences,
     /// Live Preferences-dialog model while the dialog is open.
     pub settings_model: Option<SettingsModel>,
+    /// C++ program file names in the programs directory.
+    pub programs_files: Vec<String>,
+    pub program_status: String,
+    pub program_running: bool,
+}
+
+/// Events from a running program's runtime thread.
+enum ProgEvent {
+    Values(HashMap<String, f32>),
+    Logs(Vec<String>),
+    Exited(i32),
+}
+
+/// Background compile job (polled each frame). The receiver is
+/// mutex-wrapped because bevy resources must be `Sync` and
+/// `mpsc::Receiver` is not.
+#[derive(Resource, Default)]
+struct BuildJob {
+    rx: Option<Mutex<std::sync::mpsc::Receiver<BuildOutcome>>>,
+    run_after: bool,
+}
+
+/// Running program state (polled each frame).
+#[derive(Resource, Default)]
+struct RunState {
+    events: Option<Mutex<std::sync::mpsc::Receiver<ProgEvent>>>,
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl AppState {
@@ -94,6 +127,9 @@ impl Default for AppState {
             ik_converged: false,
             ui_prefs: UiPreferences::default(),
             settings_model: None,
+            programs_files: Vec::new(),
+            program_status: "Not built yet.".to_string(),
+            program_running: false,
         }
     }
 }
@@ -104,6 +140,8 @@ pub struct DesktopPlugin;
 impl Plugin for DesktopPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AppState>()
+            .init_resource::<BuildJob>()
+            .init_resource::<RunState>()
             .add_plugins((EguiPlugin::default(), ScenePlugin))
             // We attach the primary egui context explicitly (setup_cameras).
             // Auto-create would attach it to the first-found camera, which
@@ -118,7 +156,7 @@ impl Plugin for DesktopPlugin {
                 (init_viewport_image, setup_cameras, init_app_state).chain(),
             )
             .add_systems(EguiPrimaryContextPass, ui_system)
-            .add_systems(Update, (persist_layout_on_change, playback_timeline));
+            .add_systems(Update, (persist_layout_on_change, playback_timeline, poll_jobs));
     }
 }
 
@@ -144,6 +182,7 @@ fn init_app_state(
     app_state.ui_state.layout = load_layout().clamp();
     app_state.ui_prefs = load_ui_prefs();
     scene_robots.textured = app_state.ui_prefs.textured_materials;
+    refresh_programs(&mut app_state);
     refresh_tokens(&mut app_state);
     commands.insert_resource(viewport_settings_from_prefs(&app_state.ui_prefs));
 }
@@ -266,6 +305,66 @@ pub fn open_project_into(app_state: &mut AppState, path: &Path) -> Result<(usize
     Ok((count, diagnostics))
 }
 
+/// Directory holding C++ programs for the current project (or ./programs/cpp).
+fn programs_dir(state: &AppState) -> PathBuf {
+    match &state.project_path {
+        Some(project_file) => project_file
+            .parent()
+            .map(|p| p.join("programs/cpp"))
+            .unwrap_or_else(|| PathBuf::from("programs/cpp")),
+        None => PathBuf::from("programs/cpp"),
+    }
+}
+
+const DEMO_PROGRAM: &str = include_str!("../../../examples/programs/demo_arm.cpp");
+
+/// Ensure the programs directory exists (seeding the demo program),
+/// refresh the file list, and load the selected file into the editor.
+fn refresh_programs(state: &mut AppState) {
+    let dir = programs_dir(state);
+    let _ = std::fs::create_dir_all(&dir);
+    let demo = dir.join("demo_arm.cpp");
+    if !demo.exists() {
+        let _ = std::fs::write(&demo, DEMO_PROGRAM);
+    }
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| {
+                    let path = e.path();
+                    if path.extension().and_then(|x| x.to_str()) != Some("cpp") {
+                        return None;
+                    }
+                    path.file_name().map(|n| n.to_string_lossy().into_owned())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    state.programs_files = files;
+
+    let keep_selection = state
+        .ui_state
+        .program_selected
+        .clone()
+        .filter(|sel| state.programs_files.contains(sel));
+    let selected = keep_selection.or_else(|| state.programs_files.first().cloned());
+    state.ui_state.program_selected = selected.clone();
+    state.ui_state.program_source = selected
+        .as_deref()
+        .and_then(|name| std::fs::read_to_string(dir.join(name)).ok())
+        .unwrap_or_default();
+}
+
+/// Save the editor buffer back to the selected program file.
+fn save_current_program(state: &AppState) {
+    if let Some(selected) = &state.ui_state.program_selected {
+        let path = programs_dir(state).join(selected);
+        let _ = std::fs::write(&path, &state.ui_state.program_source);
+    }
+}
+
 /// Push the project's robots into the scene and seed any missing joint values.
 fn refresh_scene(app_state: &AppState, scene_robots: &mut SceneRobots, values: &mut JointValues) {
     for robot in &app_state.project.robots {
@@ -305,6 +404,8 @@ fn ui_system(
     mut joint_values_res: ResMut<JointValues>,
     mut selection_res: ResMut<SceneSelection>,
     mut ik_target_res: ResMut<IkTarget>,
+    mut build_job: ResMut<BuildJob>,
+    run_state: Res<RunState>,
     nodes: Query<&LinkNode>,
     mut orbit_cameras: Query<&mut OrbitCamera, With<ViewportCamera>>,
     mut viewport_cameras: Query<&mut Camera, With<ViewportCamera>>,
@@ -375,6 +476,16 @@ fn ui_system(
                 has_robots: !app_state.project.robots.is_empty(),
             },
             ik: ik_view_for(&app_state),
+            programs: ProgramsView {
+                files: app_state.programs_files.clone(),
+                selected: app_state
+                    .ui_state
+                    .program_selected
+                    .clone()
+                    .unwrap_or_default(),
+                build_status: app_state.program_status.clone(),
+                running: app_state.program_running,
+            },
         };
         draw_shell(&mut root_ui, &mut app_state.ui_state, frame)
     };
@@ -400,6 +511,7 @@ fn ui_system(
             selection_res.clear();
             refresh_scene(&app_state, &mut scene_robots, &mut joint_values_res);
             refresh_tokens(&mut app_state);
+            refresh_programs(&mut app_state);
             app_state.log(LogLevel::Info, "New empty project created.");
         }
         MenuAction::ResetLayout => {
@@ -456,6 +568,27 @@ fn ui_system(
     }
     if let Some(command) = &output.ik_command {
         apply_ik_command(command.clone(), &mut app_state, &mut joint_values_res);
+    }
+
+    // Programs panel: save-on-edit, then build/run/stop dispatch.
+    if output.program_source_changed {
+        save_current_program(&app_state);
+    }
+    match &output.program_command {
+        Some(ProgramCommand::Open(name)) => {
+            app_state.ui_state.program_selected = Some(name.clone());
+            let path = programs_dir(&app_state).join(name);
+            app_state.ui_state.program_source =
+                std::fs::read_to_string(&path).unwrap_or_default();
+        }
+        Some(ProgramCommand::Build) => start_build(&mut app_state, &mut build_job, false),
+        Some(ProgramCommand::Run) => start_build(&mut app_state, &mut build_job, true),
+        Some(ProgramCommand::Stop) => {
+            if let Some(stop) = &run_state.stop {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+        None => {}
     }
 
     // Alt+drag moves the IK target on the view plane; releasing solves.
@@ -662,6 +795,7 @@ fn do_open_project(
             }
             scene_robots.set(app_state.project.robots.clone(), app_state.mesh_library.clone());
             refresh_tokens(app_state);
+            refresh_programs(app_state);
             app_state.log(LogLevel::Info, format!("Opened project with {count} robot(s)."));
             for d in diagnostics {
                 app_state.log(LogLevel::Warning, d);
@@ -723,6 +857,7 @@ fn build_settings_model(state: &AppState) -> SettingsModel {
         overlay_opacity: state.ui_prefs.overlay_opacity,
         rendering_quality: state.ui_prefs.rendering_quality,
         textured_materials: state.ui_prefs.textured_materials,
+        domains: state.ui_prefs.domain_enabled,
         use_project_appearance: state.ui_prefs.use_project_appearance,
         editing_project: state.ui_prefs.use_project_appearance,
         panel_left: state.ui_state.layout.left_open,
@@ -747,6 +882,7 @@ fn prefs_from_model(model: &SettingsModel) -> UiPreferences {
         overlay_opacity: model.overlay_opacity,
         rendering_quality: model.rendering_quality,
         textured_materials: model.textured_materials,
+        domain_enabled: model.domains,
     }
     .clamp()
 }
@@ -762,6 +898,7 @@ fn apply_profile_to_model(model: &mut SettingsModel, prefs: &UiPreferences) {
     model.overlay_opacity = prefs.overlay_opacity;
     model.rendering_quality = prefs.rendering_quality;
     model.textured_materials = prefs.textured_materials;
+    model.domains = prefs.domain_enabled;
     model.use_project_appearance = prefs.use_project_appearance;
 }
 
@@ -914,6 +1051,7 @@ fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
     app_state.ui_prefs.overlay_opacity = model.overlay_opacity;
     app_state.ui_prefs.rendering_quality = model.rendering_quality;
     app_state.ui_prefs.textured_materials = model.textured_materials;
+    app_state.ui_prefs.domain_enabled = model.domains;
     app_state.ui_prefs.use_project_appearance = model.use_project_appearance;
     app_state.ui_state.layout.left_open = model.panel_left;
     app_state.ui_state.layout.right_open = model.panel_right;
@@ -921,6 +1059,161 @@ fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
     app_state.ui_prefs = app_state.ui_prefs.clone().clamp();
     save_ui_prefs(&app_state.ui_prefs);
     refresh_tokens(app_state);
+}
+
+/// Start a background compile of the selected program.
+/// `run_after` starts the program when the build succeeds.
+fn start_build(app_state: &mut AppState, build_job: &mut BuildJob, run_after: bool) {
+    let Some(selected) = app_state.ui_state.program_selected.clone() else {
+        app_state.log(LogLevel::Warning, "No program file selected to build.");
+        return;
+    };
+    let dir = programs_dir(app_state);
+    let source = dir.join(&selected);
+    let out_dir = dir.join("build");
+    let include_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sdk/cpp");
+    let (tx, rx) = std::sync::mpsc::channel::<BuildOutcome>();
+    std::thread::spawn(move || {
+        let outcome = build_program(SourceLanguage::Cpp, &source, &out_dir, &include_dir);
+        let _ = tx.send(outcome);
+    });
+    build_job.rx = Some(Mutex::new(rx));
+    build_job.run_after = run_after;
+    app_state.program_status = "Building…".to_string();
+}
+
+/// Spawn a compiled program and its runtime thread. Joint values and
+/// program logs stream back through `RunState` events (see `poll_jobs`).
+fn start_run(app_state: &mut AppState, run_state: &mut RunState, exe: PathBuf) {
+    if run_state.events.is_some() {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<ProgEvent>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = Arc::clone(&stop);
+    let mut runtime = ProgrammingRuntime::new(app_state.project.robots.clone());
+    let cwd = programs_dir(app_state);
+    std::thread::spawn(move || {
+        let spawned = Command::new(&exe)
+            .current_dir(&cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn();
+        let mut child = match spawned {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(ProgEvent::Logs(vec![format!("Could not start program: {e}")]));
+                let _ = tx.send(ProgEvent::Exited(-1));
+                return;
+            }
+        };
+        let mut stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        for line in stdout.lines() {
+            if stop_thread.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(line) = line else { break };
+            let response = runtime.handle_line(&line);
+            runtime.step(0.016);
+            if let Some(stdin) = stdin.as_mut() {
+                if writeln!(stdin, "{response}").is_err() || stdin.flush().is_err() {
+                    break;
+                }
+            }
+            let _ = tx.send(ProgEvent::Values(runtime.joint_values()));
+            let logs = runtime.take_logs();
+            if !logs.is_empty() {
+                let _ = tx.send(ProgEvent::Logs(logs));
+            }
+        }
+        drop(stdin);
+        if stop_thread.load(Ordering::SeqCst) {
+            let _ = child.kill();
+        }
+        let code = child
+            .wait()
+            .map(|s| s.code().unwrap_or(-1))
+            .unwrap_or(-1);
+        let _ = tx.send(ProgEvent::Exited(code));
+    });
+    run_state.events = Some(Mutex::new(rx));
+    run_state.stop = Some(stop);
+    app_state.program_running = true;
+    app_state.program_status = "Running…".to_string();
+}
+
+/// Poll build/run job channels and apply results to app state.
+fn poll_jobs(
+    mut app_state: ResMut<AppState>,
+    mut build_job: ResMut<BuildJob>,
+    mut run_state: ResMut<RunState>,
+    mut values: ResMut<JointValues>,
+) {
+    // Build completion.
+    let build_result = build_job
+        .rx
+        .as_ref()
+        .map(|rx| rx.lock().expect("build rx lock").try_recv());
+    match build_result {
+        Some(Ok(outcome)) => {
+            let run_after = build_job.run_after;
+            build_job.rx = None;
+            build_job.run_after = false;
+            if outcome.success {
+                app_state.program_status = "Build succeeded.".to_string();
+                app_state.log(LogLevel::Info, "Program built successfully.");
+                if run_after {
+                    if let Some(exe) = outcome.output_path.clone() {
+                        start_run(&mut app_state, &mut run_state, exe);
+                    }
+                }
+            } else {
+                app_state.program_status = "Build failed (see console).".to_string();
+                for line in outcome.diagnostics.lines() {
+                    app_state.log(LogLevel::Error, line.to_string());
+                }
+            }
+        }
+        Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+            build_job.rx = None;
+        }
+        _ => {}
+    }
+
+    // Program events.
+    let mut events: Vec<ProgEvent> = Vec::new();
+    if let Some(rx) = &run_state.events {
+        let guard = rx.lock().expect("run events lock");
+        while let Ok(event) = guard.try_recv() {
+            events.push(event);
+        }
+    }
+    for event in events {
+        match event {
+            ProgEvent::Values(snapshot) => {
+                for (key, value) in snapshot {
+                    values.0.insert(key, value);
+                }
+            }
+            ProgEvent::Logs(lines) => {
+                for line in lines {
+                    app_state.log(LogLevel::Info, line);
+                }
+            }
+            ProgEvent::Exited(code) => {
+                run_state.events = None;
+                run_state.stop = None;
+                app_state.program_running = false;
+                app_state.program_status = format!("Exited ({code}).");
+                if code == 0 {
+                    app_state.log(LogLevel::Info, "Program exited successfully.");
+                } else {
+                    app_state.log(LogLevel::Error, format!("Program exited with code {code}."));
+                }
+            }
+        }
+    }
 }
 
 /// Persist layout only when it changed.

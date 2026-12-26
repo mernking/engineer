@@ -2,6 +2,15 @@ use serde::{Deserialize, Serialize};
 
 use engineer_core::{DEFAULT_ACCENT_HEX, MonochromeIntensity, Rgba, ThemeMode};
 
+/// Which tab the right panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RightTab {
+    #[default]
+    Properties,
+    Programs,
+}
+
 /// Which tab the bottom panel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +81,63 @@ impl RenderingQuality {
     }
 }
 
+/// Per-domain enable switches. A disabled domain is not loaded or
+/// stepped; tools report it as disabled (ROADMAP principle 7).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DomainToggles {
+    #[serde(default = "default_true")]
+    pub kinematics: bool,
+    #[serde(default)]
+    pub mujoco: bool,
+    #[serde(default)]
+    pub chrono: bool,
+    #[serde(default)]
+    pub coupling: bool,
+    #[serde(default)]
+    pub firmware: bool,
+    #[serde(default)]
+    pub electronics: bool,
+    #[serde(default)]
+    pub thermal: bool,
+    #[serde(default)]
+    pub wear: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for DomainToggles {
+    fn default() -> Self {
+        Self {
+            kinematics: true,
+            mujoco: false,
+            chrono: false,
+            coupling: false,
+            firmware: false,
+            electronics: false,
+            thermal: false,
+            wear: false,
+        }
+    }
+}
+
+impl DomainToggles {
+    /// All domains on (for capable machines / testing).
+    pub fn all_on() -> Self {
+        Self {
+            kinematics: true,
+            mujoco: true,
+            chrono: true,
+            coupling: true,
+            firmware: true,
+            electronics: true,
+            thermal: true,
+            wear: true,
+        }
+    }
+}
+
 /// Application-level preferences, persisted in the config directory.
 /// Project appearance (mode/accent/intensity) lives in the project and is
 /// only used when `use_project_appearance` is explicitly on.
@@ -99,6 +165,8 @@ pub struct UiPreferences {
     /// grayscale boxes (see `SceneRobots::textured` in engineer-scene).
     #[serde(default)]
     pub textured_materials: bool,
+    #[serde(default)]
+    pub domain_enabled: DomainToggles,
 }
 
 fn default_accent_hex() -> String {
@@ -127,6 +195,7 @@ impl Default for UiPreferences {
             overlay_opacity: default_overlay_opacity(),
             rendering_quality: RenderingQuality::Medium,
             textured_materials: false,
+            domain_enabled: DomainToggles::default(),
         }
     }
 }
@@ -162,6 +231,9 @@ pub struct LayoutState {
     /// Active bottom-panel tab.
     #[serde(default)]
     pub bottom_tab: BottomTab,
+    /// Active right-panel tab.
+    #[serde(default)]
+    pub right_tab: RightTab,
 }
 
 impl Default for LayoutState {
@@ -174,6 +246,7 @@ impl Default for LayoutState {
             right_open: true,
             bottom_open: true,
             bottom_tab: BottomTab::Console,
+            right_tab: RightTab::Properties,
         }
     }
 }
@@ -216,6 +289,7 @@ mod tests {
             right_open: false,
             bottom_open: true,
             bottom_tab: BottomTab::Timeline,
+            right_tab: RightTab::Programs,
         };
         let json = serde_json::to_string(&state).unwrap();
         let back: LayoutState = serde_json::from_str(&json).unwrap();

@@ -12,9 +12,10 @@ use egui::{
 };
 use engineer_core::{Project, ThemeTokens};
 
-use crate::layout::{BottomTab, LayoutState};
+use crate::layout::{BottomTab, LayoutState, RightTab};
 use crate::panels::console::LogLine;
-use crate::panels::{console, explorer, properties, timeline};
+use crate::panels::programs::{ProgramCommand, ProgramsView};
+use crate::panels::{console, explorer, programs, properties, timeline};
 
 /// Actions that can come from the menu bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,6 +183,7 @@ pub struct ShellFrame<'a> {
     pub joint_locks: &'a HashSet<String>,
     pub timeline: TimelineView,
     pub ik: IkView,
+    pub programs: ProgramsView,
 }
 
 /// Output from drawing the shell.
@@ -211,6 +213,8 @@ pub struct ShellOutput {
     /// True on the frame an Alt+drag ends (solve-on-release trigger).
     pub alt_drag_ended: bool,
     pub ik_command: Option<IkCommand>,
+    pub program_command: Option<ProgramCommand>,
+    pub program_source_changed: bool,
 }
 
 /// Mutable UI state that persists across frames.
@@ -219,6 +223,9 @@ pub struct UiState {
     pub layout: LayoutState,
     pub project_path: Option<PathBuf>,
     pub project_dirty: bool,
+    /// Persistent Programs editor buffer + selected file name.
+    pub program_source: String,
+    pub program_selected: Option<String>,
 }
 
 /// Draw the complete application shell on the given root Ui.
@@ -235,6 +242,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         joint_values,
         joint_locks,
         timeline: timeline_view,
+        programs: programs_view,
         ik: ik_view,
     } = frame;
 
@@ -289,24 +297,42 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         ui_state.layout.left_width = inner.response.rect.width();
     }
 
-    // Properties — right.
+    // Properties / Programs — right, tabbed.
     if ui_state.layout.right_open {
         let inner = Panel::right("properties")
             .resizable(true)
             .default_size(ui_state.layout.right_width)
             .size_range(240.0..=600.0)
             .show(root_ui, |ui| {
-                let props = properties::draw_properties(
-                    ui,
-                    project,
-                    &selection,
-                    joint_values,
-                    joint_locks,
-                    &ik_view,
-                );
-                output.joint_edit = props.joint_edit;
-                output.lock_toggle = props.lock_toggle;
-                output.ik_command = props.ik_command;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Properties, "Properties");
+                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Programs, "Programs");
+                });
+                ui.separator();
+                match ui_state.layout.right_tab {
+                    RightTab::Properties => {
+                        let props = properties::draw_properties(
+                            ui,
+                            project,
+                            &selection,
+                            joint_values,
+                            joint_locks,
+                            &ik_view,
+                        );
+                        output.joint_edit = props.joint_edit;
+                        output.lock_toggle = props.lock_toggle;
+                        output.ik_command = props.ik_command;
+                    }
+                    RightTab::Programs => {
+                        let pout = programs::draw_programs(
+                            ui,
+                            &programs_view,
+                            &mut ui_state.program_source,
+                        );
+                        output.program_command = pout.command;
+                        output.program_source_changed = pout.source_changed;
+                    }
+                }
             });
         ui_state.layout.right_width = inner.response.rect.width();
     }
