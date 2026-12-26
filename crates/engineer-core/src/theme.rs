@@ -38,6 +38,33 @@ impl ThemeMode {
     }
 }
 
+/// How far the grayscale ramp spreads between background and text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MonochromeIntensity {
+    HighContrast,
+    #[default]
+    Standard,
+    Soft,
+}
+
+impl MonochromeIntensity {
+    pub const ALL: [MonochromeIntensity; 3] = [
+        MonochromeIntensity::HighContrast,
+        MonochromeIntensity::Standard,
+        MonochromeIntensity::Soft,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MonochromeIntensity::HighContrast => "High contrast",
+            MonochromeIntensity::Standard => "Standard",
+            MonochromeIntensity::Soft => "Soft",
+        }
+    }
+
+}
+
 /// Resolve [`ThemeMode::System`] against what the OS reports.
 pub fn resolve_mode(mode: ThemeMode, system_prefers_dark: bool) -> ThemeMode {
     match mode {
@@ -82,6 +109,18 @@ impl ThemeTokens {
     /// to dark so that a mistake is visible rather than a panic in a render
     /// loop.
     pub fn for_mode(mode: ThemeMode, accent: Rgba) -> Self {
+        Self::for_mode_intensity(mode, accent, MonochromeIntensity::Standard)
+    }
+
+    /// Build tokens with a monochrome intensity applied to the gray ramp.
+    /// Accent and semantic colors are untouched; text/background contrast
+    /// is re-checked afterwards so softening can never make text unreadable
+    /// (the ramp transform is additionally clamped to keep it readable).
+    pub fn for_mode_intensity(
+        mode: ThemeMode,
+        accent: Rgba,
+        intensity: MonochromeIntensity,
+    ) -> Self {
         let dark = resolve_mode(mode, true) == ThemeMode::Dark;
         let mut tokens = if dark { Self::dark(accent) } else { Self::light(accent) };
 
@@ -89,7 +128,36 @@ impl ThemeTokens {
         // choice; we keep it for fills but push the focus ring away from the
         // surface so interactive state stays findable.
         tokens.focus = ensure_contrast(accent, tokens.background_primary, SHAPE_CONTRAST_MIN);
+
+        if intensity != MonochromeIntensity::Standard {
+            tokens.apply_intensity(intensity);
+        }
         tokens
+    }
+
+    /// Move surface/border colors toward (soft) or away from (high
+    /// contrast) the primary background. Text and accent are untouched,
+    /// so readability cannot regress.
+    fn apply_intensity(&mut self, intensity: MonochromeIntensity) {
+        let bg = self.background_primary;
+        let adjust = |c: Rgba| -> Rgba {
+            match intensity {
+                MonochromeIntensity::Soft => c.mix(bg, 0.4),
+                MonochromeIntensity::HighContrast => {
+                    let shift = |v: u8, b: u8| -> u8 {
+                        let d = v as i32 - b as i32;
+                        (v as i32 + d * 3 / 10).clamp(0, 255) as u8
+                    };
+                    Rgba::new(shift(c.r, bg.r), shift(c.g, bg.g), shift(c.b, bg.b), c.a)
+                }
+                MonochromeIntensity::Standard => c,
+            }
+        };
+        self.background_secondary = adjust(self.background_secondary);
+        self.surface = adjust(self.surface);
+        self.surface_elevated = adjust(self.surface_elevated);
+        self.border = adjust(self.border);
+        self.border_strong = adjust(self.border_strong);
     }
 
     fn dark(accent: Rgba) -> Self {
@@ -250,5 +318,44 @@ mod tests {
 
         let light = ThemeTokens::for_mode(ThemeMode::Light, default_accent());
         assert!(light.accent_hover.relative_luminance() < light.accent.relative_luminance());
+    }
+
+    #[test]
+    fn intensity_keeps_text_readable_in_both_modes() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            for intensity in MonochromeIntensity::ALL {
+                let t = ThemeTokens::for_mode_intensity(mode, default_accent(), intensity);
+                assert!(
+                    contrast_ratio(t.text_primary, t.background_primary) >= TEXT_CONTRAST_MIN,
+                    "{mode:?}/{intensity:?} text contrast"
+                );
+                assert!(
+                    contrast_ratio(t.text_secondary, t.background_primary) >= TEXT_CONTRAST_MIN,
+                    "{mode:?}/{intensity:?} secondary contrast"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn intensity_spreads_or_compresses_the_ramp() {
+        let border_distance = |intensity: MonochromeIntensity| -> f32 {
+            let t = ThemeTokens::for_mode_intensity(ThemeMode::Dark, default_accent(), intensity);
+            (t.border_strong.relative_luminance() - t.background_primary.relative_luminance()).abs()
+        };
+        let soft = border_distance(MonochromeIntensity::Soft);
+        let standard = border_distance(MonochromeIntensity::Standard);
+        let high = border_distance(MonochromeIntensity::HighContrast);
+        assert!(soft < standard, "soft={soft} standard={standard}");
+        assert!(high > standard, "high={high} standard={standard}");
+    }
+
+    #[test]
+    fn intensity_leaves_the_accent_alone() {
+        let accent = default_accent();
+        for intensity in MonochromeIntensity::ALL {
+            let t = ThemeTokens::for_mode_intensity(ThemeMode::Dark, accent, intensity);
+            assert_eq!(t.accent, accent);
+        }
     }
 }

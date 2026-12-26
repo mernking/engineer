@@ -24,8 +24,8 @@ pub use robot::{
     Geom, Inertial, Joint, JointKind, JointLimit, Link, Origin, Robot, Visual,
 };
 pub use theme::{
-    DEFAULT_ACCENT_HEX, SHAPE_CONTRAST_MIN, TEXT_CONTRAST_MIN, ThemeMode, ThemeTokens,
-    resolve_mode,
+    DEFAULT_ACCENT_HEX, MonochromeIntensity, SHAPE_CONTRAST_MIN, TEXT_CONTRAST_MIN, ThemeMode,
+    ThemeTokens, resolve_mode,
 };
 pub use timeline::{Keyframe, Timeline};
 pub use urdf::{ImportError, ImportReport, import_file as import_urdf_file, import_str as import_urdf_str};

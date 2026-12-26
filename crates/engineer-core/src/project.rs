@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::robot::Robot;
-use crate::theme::{DEFAULT_ACCENT_HEX, ThemeMode};
+use crate::theme::{DEFAULT_ACCENT_HEX, MonochromeIntensity, ThemeMode};
 use crate::timeline::Timeline;
 
 /// Bumped only for a breaking change to the document.
@@ -22,6 +22,8 @@ pub struct Appearance {
     pub mode: ThemeMode,
     /// `#rrggbb`. Stored as text so the file stays readable and diffable.
     pub accent_hex: String,
+    #[serde(default)]
+    pub intensity: MonochromeIntensity,
 }
 
 impl Default for Appearance {
@@ -29,6 +31,7 @@ impl Default for Appearance {
         Self {
             mode: ThemeMode::Dark,
             accent_hex: DEFAULT_ACCENT_HEX.to_string(),
+            intensity: MonochromeIntensity::Standard,
         }
     }
 }

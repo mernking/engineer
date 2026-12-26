@@ -762,7 +762,9 @@ dependencies = [
 
 [[package]]
 name = "bevy_egui"
-version = "0.43.1"
+version = "0.43.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "671acec25dac56ab0cb9f0773f8776984a60eec2643bb0dabe091dc157a22385"
 dependencies = [
  "arboard",
  "bevy_app",
@@ -1356,6 +1358,8 @@ dependencies = [
 [[package]]
 name = "bevy_render"
 version = "0.20.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c74591faf8ff1b84beb59e93f05b233a03c62d1cbc446874bd2231b72dde184"
 dependencies = [
  "async-channel",
  "bevy_app",
