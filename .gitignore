@@ -1,4 +1,5 @@
 /target
+/programs/
 **/*.rs.bk
 *.pdb
 .DS_Store
