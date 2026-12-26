@@ -58,16 +58,23 @@ impl ViewportCommand {
 }
 
 /// Read-only viewport state the toolbar needs to label its toggles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewportViewState {
     pub orthographic: bool,
     pub grid_visible: bool,
     pub axes_visible: bool,
+    /// Opacity of floating viewport overlays (toolbar), 0.3..=1.0.
+    pub overlay_opacity: f32,
 }
 
 impl Default for ViewportViewState {
     fn default() -> Self {
-        Self { orthographic: false, grid_visible: true, axes_visible: true }
+        Self {
+            orthographic: false,
+            grid_visible: true,
+            axes_visible: true,
+            overlay_opacity: 0.85,
+        }
     }
 }
 
@@ -385,7 +392,14 @@ fn draw_viewport_toolbar(
     egui::Area::new(egui::Id::new("viewport_toolbar"))
         .fixed_pos(viewport_rect.min + egui::vec2(8.0, 8.0))
         .show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
+            let panel = ui.visuals().panel_fill;
+            let alpha = (255.0 * view_state.overlay_opacity.clamp(0.0, 1.0)) as u8;
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(panel.r(), panel.g(), panel.b(), alpha))
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
                 let mut cmd = |c: ViewportCommand, label: &str, ui: &mut Ui| {
                     if ui.small_button(label).clicked() {
                         output.viewport_command = Some(c);
@@ -412,7 +426,8 @@ fn draw_viewport_toolbar(
                     if view_state.axes_visible { "Axes On" } else { "Axes Off" },
                     ui,
                 );
-            });
+                    });
+                });
         });
 }
 

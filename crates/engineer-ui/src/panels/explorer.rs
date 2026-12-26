@@ -1,9 +1,36 @@
-//! Scene Explorer panel — the world hierarchy: robots, links, joints.
+//! Scene Explorer panel — the world hierarchy: robots (folders), links, joints.
+//!
+//! Each imported URDF is a folder containing its links and joints, like a
+//! file-manager tree. The folder glyph is painted (not a font glyph, which
+//! the bundled font may lack).
 
-use egui::{CollapsingHeader, ScrollArea, Ui};
+use egui::{CollapsingHeader, Color32, CornerRadius, Rect, ScrollArea, Ui};
 use engineer_core::Project;
 
 use crate::shell::SelectionView;
+
+/// Small folder icon drawn with the painter (accent-tinted).
+fn draw_folder_icon(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 14.0), egui::Sense::hover());
+    let color = ui.visuals().selection.stroke.color;
+    let origin = rect.min;
+    let painter = ui.painter();
+    // Tab
+    painter.rect_filled(
+        Rect::from_min_max(origin + egui::vec2(1.0, 1.0), origin + egui::vec2(7.0, 4.0)),
+        CornerRadius::same(1),
+        color,
+    );
+    // Body
+    painter.rect_filled(
+        Rect::from_min_size(origin + egui::vec2(0.0, 3.0), egui::vec2(15.0, 10.0)),
+        CornerRadius::same(2),
+        color,
+    );
+    // Inner shadow so the folder reads as a container, not a block.
+    let inner = Rect::from_min_size(origin + egui::vec2(2.0, 6.0), egui::vec2(11.0, 5.0));
+    painter.rect_filled(inner, CornerRadius::same(1), Color32::from_black_alpha(60));
+}
 
 /// Draw the Scene Explorer. Returns a selection when the user clicks a row.
 pub fn draw_explorer(ui: &mut Ui, project: &Project, selection: &SelectionView) -> Option<SelectionView> {
@@ -24,9 +51,11 @@ pub fn draw_explorer(ui: &mut Ui, project: &Project, selection: &SelectionView) 
 
             for robot in &project.robots {
                 ui.push_id(robot.name.clone(), |ui| {
-                    CollapsingHeader::new(&robot.name)
-                        .default_open(true)
-                        .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        draw_folder_icon(ui);
+                        CollapsingHeader::new(&robot.name)
+                            .default_open(true)
+                            .show(ui, |ui| {
                             ui.label("Links");
                             for link in &robot.links {
                                 let is_selected = selection.robot.as_deref() == Some(robot.name.as_str())
@@ -55,7 +84,8 @@ pub fn draw_explorer(ui: &mut Ui, project: &Project, selection: &SelectionView) 
                                     });
                                 }
                             }
-                        });
+                            });
+                    });
                 });
             }
         });

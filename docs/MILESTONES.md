@@ -168,3 +168,35 @@ Acceptance: app launches, loads robot.urdf, displays robot, sliders move joints.
   through the same clamped path as sliders; results logged to console.
 - Tests: IK convergence on planar arm + 6-DOF sample, limit respect,
   unreachable handling, desktop end-to-end solve.
+
+## M18 — UI Completeness (done)
+- Appearance sources: application preferences (persisted `ui_prefs.json`:
+  mode, accent, intensity, density, viewport settings) vs project
+  appearance, used only with the explicit override toggle. Settings
+  window edits whichever source is active and says so.
+- Density: Compact/Standard/Comfortable spacing + row heights via
+  `apply_theme` metrics (visual language unchanged).
+- Monochrome intensity: surface/border separation from the background
+  (text/accent untouched, contrast cannot regress).
+- Viewport settings: grid contrast (alpha scale), selection outline
+  strength (emissive factor), overlay opacity (toolbar frame), rendering
+  quality (shadow toggle).
+- Robustness fix along the way: explicit `PrimaryEguiContext` on the
+  window camera (auto-attach flipped to the viewport camera after a
+  rebuild → black window). See ADR-0004.
+- Tests: intensity contrast/order (core), prefs clamp/round-trip +
+  density metrics/spacing (ui), override resolution (desktop).
+
+## M18.1 — Preferences dialog, textured-off default, explorer folders (done)
+- Preferences dialog (SolidCraft-style): sidebar categories
+  (General/Layout/Graphics), search filter, section headers, bottom bar
+  (Restore page defaults | Cancel/Apply/OK) with true preview semantics —
+  edits live in a session model, Cancel discards, Apply commits.
+- General page: Appearance section, Profiles (save named setups to
+  `profiles/*.json`, list/select/load, Import), Project appearance
+  override toggle with active-source hint.
+- Textured materials OFF by default: links render as flat grayscale
+  boxes; Graphics > Textured materials enables URDF colors/finishes.
+- Scene Explorer: each imported URDF is a folder (painted folder icon)
+  containing its links/joints, file-manager style.
+- Tests: 125 total (core 74, scene 22, ui 16, desktop 13), zero warnings.

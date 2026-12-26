@@ -40,7 +40,19 @@ impl Plugin for ScenePlugin {
         app.init_resource::<SceneTheme>()
             .init_resource::<ViewportSettings>()
             .add_plugins(RobotScenePlugin)
-            .add_systems(Update, (sync_camera, grid::draw_grid, grid::draw_axes));
+            .add_systems(Update, (sync_camera, sync_shadows, grid::draw_grid, grid::draw_axes));
+    }
+}
+
+/// Toggle key-light shadows from the rendering-quality setting.
+pub fn sync_shadows(
+    settings: Res<ViewportSettings>,
+    mut lights: Query<&mut DirectionalLight, With<KeyLight>>,
+) {
+    for mut light in &mut lights {
+        if light.shadow_maps_enabled != settings.shadows_enabled {
+            light.shadow_maps_enabled = settings.shadows_enabled;
+        }
     }
 }
 

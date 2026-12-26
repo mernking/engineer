@@ -1,6 +1,8 @@
 use egui::{Color32, CornerRadius, Stroke, Visuals, style::Selection, style::WidgetVisuals};
 use engineer_core::{Rgba, ThemeTokens};
 
+use crate::layout::UiDensity;
+
 /// Convert a core `Rgba` into an egui `Color32`.
 pub fn to_color32(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
@@ -10,7 +12,7 @@ pub fn to_color32(c: Rgba) -> Color32 {
 ///
 /// This replaces all default colors with the monochrome + accent system.
 /// Call this once at startup and again whenever the theme changes.
-pub fn apply_theme(ctx: &egui::Context, tokens: &ThemeTokens) {
+pub fn apply_theme(ctx: &egui::Context, tokens: &ThemeTokens, density: UiDensity) {
     let mut visuals = Visuals::dark();
 
     // Base surfaces
@@ -58,6 +60,14 @@ pub fn apply_theme(ctx: &egui::Context, tokens: &ThemeTokens) {
     visuals.window_shadow = egui::epaint::Shadow::NONE;
 
     ctx.set_visuals(visuals);
+
+    // Density: spacing only, the visual language is unchanged.
+    let (item_spacing, button_padding, row_height) = density.metrics();
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(item_spacing.0, item_spacing.1);
+        style.spacing.button_padding = egui::vec2(button_padding.0, button_padding.1);
+        style.spacing.interact_size.y = row_height;
+    });
 }
 
 fn widget_bg(bg: Rgba, border: Rgba) -> WidgetVisuals {
@@ -94,7 +104,7 @@ mod tests {
     fn apply_theme_sets_panel_fill() {
         let ctx = egui::Context::default();
         let tokens = ThemeTokens::for_mode(ThemeMode::Dark, Rgba::from_hex("#3b82f6").unwrap());
-        apply_theme(&ctx, &tokens);
+        apply_theme(&ctx, &tokens, UiDensity::Standard);
         let style = ctx.style_of(egui::Theme::Dark);
         assert_eq!(style.visuals.panel_fill, to_color32(tokens.background_secondary));
     }
@@ -105,12 +115,27 @@ mod tests {
         // the text colour for selected selectable labels (invisible text).
         let ctx = egui::Context::default();
         let tokens = ThemeTokens::for_mode(ThemeMode::Dark, Rgba::from_hex("#3b82f6").unwrap());
-        apply_theme(&ctx, &tokens);
+        apply_theme(&ctx, &tokens, UiDensity::Standard);
         let style = ctx.style_of(egui::Theme::Dark);
         assert!(style.visuals.selection.stroke.width > 0.0);
         assert_eq!(
             style.visuals.selection.stroke.color,
             to_color32(tokens.text_primary)
         );
+    }
+
+    #[test]
+    fn density_changes_row_height() {
+        let ctx = egui::Context::default();
+        let tokens = ThemeTokens::for_mode(ThemeMode::Dark, Rgba::from_hex("#3b82f6").unwrap());
+
+        apply_theme(&ctx, &tokens, UiDensity::Compact);
+        let compact = ctx.style_of(egui::Theme::Dark).spacing.interact_size.y;
+
+        apply_theme(&ctx, &tokens, UiDensity::Comfortable);
+        let comfortable = ctx.style_of(egui::Theme::Dark).spacing.interact_size.y;
+
+        assert!(compact < comfortable, "compact={compact} comfortable={comfortable}");
+        assert_eq!(compact, UiDensity::Compact.metrics().2);
     }
 }

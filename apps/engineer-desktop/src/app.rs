@@ -9,8 +9,8 @@ use bevy_egui::{
     PrimaryEguiContext, egui,
 };
 use engineer_core::{
-    Geom, IkConfig, MeshData, Project, Robot, ThemeMode, ThemeTokens, import_urdf_file,
-    load_mesh, solve_ik_position,
+    DEFAULT_ACCENT_HEX, Geom, IkConfig, MeshData, MonochromeIntensity, Project, Rgba, Robot,
+    ThemeMode, ThemeTokens, import_urdf_file, load_mesh, solve_ik_position,
 };
 use engineer_scene::{
     CameraPreset, IkTarget, JointValues, LinkNode, OrbitCamera, ProjectionMode, ScenePlugin,
@@ -18,13 +18,16 @@ use engineer_scene::{
     scene_bounds, spawn_scene_cameras,
 };
 use engineer_ui::{
-    IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction, SelectionView, ShellFrame,
-    StatusInfo, TimelineCommand, TimelineView, UiState, ViewportCommand, ViewportViewState,
-    draw_settings as ui_draw_settings, draw_shell,
+    IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction, SelectionView, SettingsAction,
+    SettingsModel, ShellFrame, StatusInfo, TimelineCommand, TimelineView, UiPreferences, UiState,
+    ViewportCommand, ViewportViewState, draw_settings as ui_draw_settings, draw_shell,
 };
 
 use crate::bridge::{init_viewport_image, physical_size};
-use crate::persist::{load_layout, load_project, save_layout, save_project};
+use crate::persist::{
+    list_profiles, load_layout, load_profile, load_project, load_ui_prefs, save_layout,
+    save_profile, save_project, save_ui_prefs,
+};
 
 /// The main application state. Single owner of project + UI state (design D6).
 #[derive(Resource, Clone, Debug)]
@@ -51,6 +54,10 @@ pub struct AppState {
     pub ik_target: [f32; 3],
     pub ik_residual: Option<f32>,
     pub ik_converged: bool,
+    /// Application preferences (appearance source when no project override).
+    pub ui_prefs: UiPreferences,
+    /// Live Preferences-dialog model while the dialog is open.
+    pub settings_model: Option<SettingsModel>,
 }
 
 impl AppState {
@@ -85,6 +92,8 @@ impl Default for AppState {
             ik_target: [0.0, 0.0, 0.0],
             ik_residual: None,
             ik_converged: false,
+            ui_prefs: UiPreferences::default(),
+            settings_model: None,
         }
     }
 }
@@ -127,12 +136,56 @@ fn setup_cameras(mut commands: Commands, target: Res<ViewportTarget>) {
 }
 
 /// Initialize app state from persisted layout.
-fn init_app_state(mut app_state: ResMut<AppState>) {
+fn init_app_state(
+    mut commands: Commands,
+    mut app_state: ResMut<AppState>,
+    mut scene_robots: ResMut<SceneRobots>,
+) {
     app_state.ui_state.layout = load_layout().clamp();
-    app_state.tokens = ThemeTokens::for_mode(
-        app_state.project.appearance.mode,
-        engineer_core::Rgba::from_hex(&app_state.project.appearance.accent_hex).unwrap(),
-    );
+    app_state.ui_prefs = load_ui_prefs();
+    scene_robots.textured = app_state.ui_prefs.textured_materials;
+    refresh_tokens(&mut app_state);
+    commands.insert_resource(viewport_settings_from_prefs(&app_state.ui_prefs));
+}
+
+/// The appearance source currently in effect: project (when the explicit
+/// override is on) or application preferences.
+fn effective_appearance(state: &AppState) -> (ThemeMode, String, MonochromeIntensity) {
+    if state.ui_prefs.use_project_appearance {
+        (
+            state.project.appearance.mode,
+            state.project.appearance.accent_hex.clone(),
+            state.project.appearance.intensity,
+        )
+    } else {
+        (
+            state.ui_prefs.mode,
+            state.ui_prefs.accent_hex.clone(),
+            state.ui_prefs.intensity,
+        )
+    }
+}
+
+/// Theme tokens for the effective appearance source.
+fn effective_tokens(state: &AppState) -> ThemeTokens {
+    let (mode, accent_hex, intensity) = effective_appearance(state);
+    let accent = Rgba::from_hex(&accent_hex)
+        .unwrap_or_else(|_| Rgba::from_hex(DEFAULT_ACCENT_HEX).unwrap());
+    ThemeTokens::for_mode_intensity(mode, accent, intensity)
+}
+
+fn refresh_tokens(state: &mut AppState) {
+    state.tokens = effective_tokens(state);
+}
+
+/// Scene viewport settings derived from application preferences.
+fn viewport_settings_from_prefs(prefs: &UiPreferences) -> ViewportSettings {
+    ViewportSettings {
+        grid_alpha_scale: prefs.grid_contrast,
+        selection_strength: prefs.selection_outline,
+        shadows_enabled: prefs.rendering_quality.shadows_enabled(),
+        ..default()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +271,7 @@ fn refresh_scene(app_state: &AppState, scene_robots: &mut SceneRobots, values: &
     for robot in &app_state.project.robots {
         values.seed_robot(robot);
     }
+    scene_robots.textured = app_state.ui_prefs.textured_materials;
     scene_robots.set(app_state.project.robots.clone(), app_state.mesh_library.clone());
 }
 
@@ -267,7 +321,7 @@ fn ui_system(
             .max_rect(ctx.viewport_rect()),
     );
 
-    engineer_ui::apply_theme(ctx, &app_state.tokens);
+    engineer_ui::apply_theme(ctx, &app_state.tokens, app_state.ui_prefs.density);
 
     let wanted_theme = SceneTheme::from_tokens(&app_state.tokens);
     if *scene_theme != wanted_theme {
@@ -285,6 +339,7 @@ fn ui_system(
             .unwrap_or(false),
         grid_visible: viewport_settings.grid_visible,
         axes_visible: viewport_settings.axes_visible,
+        overlay_opacity: app_state.ui_prefs.overlay_opacity,
     };
     let selection_view = SelectionView {
         robot: selection_res.robot.clone(),
@@ -344,13 +399,19 @@ fn ui_system(
             joint_values_res.0.clear();
             selection_res.clear();
             refresh_scene(&app_state, &mut scene_robots, &mut joint_values_res);
+            refresh_tokens(&mut app_state);
             app_state.log(LogLevel::Info, "New empty project created.");
         }
         MenuAction::ResetLayout => {
             app_state.ui_state.layout = LayoutState::default().clamp();
             app_state.log(LogLevel::Info, "Layout reset to defaults.");
         }
-        MenuAction::OpenSettings => app_state.settings_open = true,
+        MenuAction::OpenSettings => {
+            app_state.settings_open = true;
+            if app_state.settings_model.is_none() {
+                app_state.settings_model = Some(build_settings_model(&app_state));
+            }
+        }
         MenuAction::SaveProject => {
             if app_state.project_path.is_some() {
                 do_save(&mut app_state);
@@ -463,7 +524,7 @@ fn ui_system(
     }
 
     if app_state.settings_open {
-        draw_settings_window(ctx, &mut app_state);
+        draw_settings_window(ctx, &mut app_state, &mut viewport_settings, &mut scene_robots);
     }
 }
 
@@ -600,6 +661,7 @@ fn do_open_project(
                 values.seed_robot(robot);
             }
             scene_robots.set(app_state.project.robots.clone(), app_state.mesh_library.clone());
+            refresh_tokens(app_state);
             app_state.log(LogLevel::Info, format!("Opened project with {count} robot(s)."));
             for d in diagnostics {
                 app_state.log(LogLevel::Warning, d);
@@ -646,24 +708,205 @@ fn do_import_urdf(
     }
 }
 
-/// Draw the settings window.
-fn draw_settings_window(ctx: &egui::Context, app_state: &mut AppState) {
-    let mut mode = app_state.project.appearance.mode;
-    let mut accent_hex = app_state.project.appearance.accent_hex.clone();
-    let mut tokens = app_state.tokens;
+/// Build the Preferences-dialog model from current state.
+fn build_settings_model(state: &AppState) -> SettingsModel {
+    let (mode, accent_hex, intensity) = effective_appearance(state);
+    SettingsModel {
+        page: engineer_ui::SettingsPage::General,
+        search: String::new(),
+        mode,
+        accent_hex,
+        intensity,
+        density: state.ui_prefs.density,
+        grid_contrast: state.ui_prefs.grid_contrast,
+        selection_outline: state.ui_prefs.selection_outline,
+        overlay_opacity: state.ui_prefs.overlay_opacity,
+        rendering_quality: state.ui_prefs.rendering_quality,
+        textured_materials: state.ui_prefs.textured_materials,
+        use_project_appearance: state.ui_prefs.use_project_appearance,
+        editing_project: state.ui_prefs.use_project_appearance,
+        panel_left: state.ui_state.layout.left_open,
+        panel_right: state.ui_state.layout.right_open,
+        panel_bottom: state.ui_state.layout.bottom_open,
+        profiles: list_profiles(),
+        profile_name: String::new(),
+        selected_profile: None,
+    }
+}
 
-    egui::Window::new("Settings")
+/// Full preferences snapshot of a model (for saving profiles).
+fn prefs_from_model(model: &SettingsModel) -> UiPreferences {
+    UiPreferences {
+        mode: model.mode,
+        accent_hex: model.accent_hex.clone(),
+        intensity: model.intensity,
+        density: model.density,
+        use_project_appearance: model.use_project_appearance,
+        grid_contrast: model.grid_contrast,
+        selection_outline: model.selection_outline,
+        overlay_opacity: model.overlay_opacity,
+        rendering_quality: model.rendering_quality,
+        textured_materials: model.textured_materials,
+    }
+    .clamp()
+}
+
+/// Copy a loaded profile's values into the dialog model (preview only).
+fn apply_profile_to_model(model: &mut SettingsModel, prefs: &UiPreferences) {
+    model.mode = prefs.mode;
+    model.accent_hex = prefs.accent_hex.clone();
+    model.intensity = prefs.intensity;
+    model.density = prefs.density;
+    model.grid_contrast = prefs.grid_contrast;
+    model.selection_outline = prefs.selection_outline;
+    model.overlay_opacity = prefs.overlay_opacity;
+    model.rendering_quality = prefs.rendering_quality;
+    model.textured_materials = prefs.textured_materials;
+    model.use_project_appearance = prefs.use_project_appearance;
+}
+
+/// Draw the Preferences dialog with Apply/OK/Cancel semantics.
+/// The model lives in `AppState` while open; Cancel discards it.
+fn draw_settings_window(
+    ctx: &egui::Context,
+    app_state: &mut AppState,
+    viewport_settings: &mut ViewportSettings,
+    scene_robots: &mut SceneRobots,
+) {
+    let Some(mut model) = app_state.settings_model.take() else { return };
+    let mut settings_open = app_state.settings_open;
+    let mut action = SettingsAction::None;
+
+    egui::Window::new("Preferences")
         .id(egui::Id::new("settings_window"))
-        .open(&mut app_state.settings_open)
-        .resizable(false)
+        .open(&mut settings_open)
+        .resizable(true)
+        .default_width(760.0)
+        .default_height(520.0)
         .show(ctx, |ui| {
-            if ui_draw_settings(ui, &mut tokens, &mut mode, &mut accent_hex) {
-                app_state.tokens = tokens;
-                app_state.project.appearance.mode = mode;
-                app_state.project.appearance.accent_hex = accent_hex;
-                app_state.dirty = true;
-            }
+            action = ui_draw_settings(ui, &mut model);
         });
+
+    let mut discard = !settings_open;
+    match action {
+        SettingsAction::Apply | SettingsAction::ResetLayout => {
+            apply_settings_model(app_state, &model);
+            *viewport_settings = viewport_settings_from_prefs(&app_state.ui_prefs);
+            sync_textured(app_state, scene_robots);
+            if matches!(action, SettingsAction::ResetLayout) {
+                app_state.ui_state.layout = LayoutState::default().clamp();
+            }
+            app_state.settings_model = Some(model);
+        }
+        SettingsAction::Ok => {
+            apply_settings_model(app_state, &model);
+            *viewport_settings = viewport_settings_from_prefs(&app_state.ui_prefs);
+            sync_textured(app_state, scene_robots);
+            discard = true;
+        }
+        SettingsAction::Cancel => {
+            discard = true;
+        }
+        SettingsAction::SaveProfile(name) => {
+            let prefs = prefs_from_model(&model);
+            match save_profile(&name, &prefs) {
+                Ok(()) => {
+                    app_state.log(LogLevel::Info, format!("Saved preferences profile '{name}'."));
+                    model.profiles = list_profiles();
+                    model.selected_profile = Some(name);
+                }
+                Err(e) => app_state.log(LogLevel::Error, format!("Could not save profile: {e}")),
+            }
+            app_state.settings_model = Some(model);
+        }
+        SettingsAction::LoadProfile(name) => {
+            match load_profile(&name) {
+                Ok(prefs) => {
+                    apply_profile_to_model(&mut model, &prefs);
+                    model.selected_profile = Some(name);
+                    app_state.log(LogLevel::Info, "Profile loaded into Preferences (Apply to use it).");
+                }
+                Err(e) => app_state.log(LogLevel::Error, format!("Could not load profile: {e}")),
+            }
+            app_state.settings_model = Some(model);
+        }
+        SettingsAction::ImportProfile => {
+            app_state.settings_model = Some(model);
+            match rfd::FileDialog::new()
+                .add_filter("Engineer preferences", &["json"])
+                .pick_file()
+            {
+                Some(path) => match std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| {
+                        serde_json::from_str::<UiPreferences>(&text).map_err(|e| e.to_string())
+                    }) {
+                    Ok(prefs) => {
+                        if let Some(model) = app_state.settings_model.as_mut() {
+                            apply_profile_to_model(model, &prefs.clamp());
+                        }
+                        app_state.log(LogLevel::Info, format!("Imported preferences from {}.", path.display()));
+                    }
+                    Err(e) => app_state.log(
+                        LogLevel::Error,
+                        format!("Could not import preferences: {e}"),
+                    ),
+                },
+                None => {}
+            }
+        }
+        SettingsAction::None => {
+            if !discard {
+                app_state.settings_model = Some(model);
+            }
+        }
+    }
+
+    if discard {
+        app_state.settings_model = None;
+        app_state.settings_open = false;
+    } else {
+        app_state.settings_open = settings_open;
+    }
+}
+
+/// Push the textured-materials flag into the scene (rebuilds materials).
+fn sync_textured(app_state: &AppState, scene_robots: &mut SceneRobots) {
+    if scene_robots.textured != app_state.ui_prefs.textured_materials {
+        scene_robots.textured = app_state.ui_prefs.textured_materials;
+        scene_robots.set(
+            app_state.project.robots.clone(),
+            app_state.mesh_library.clone(),
+        );
+    }
+}
+
+/// Write a settings edit back to its source (project or preferences),
+/// persist preferences, and refresh the effective theme tokens.
+fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
+    if model.editing_project {
+        app_state.project.appearance.mode = model.mode;
+        app_state.project.appearance.accent_hex = model.accent_hex.clone();
+        app_state.project.appearance.intensity = model.intensity;
+        app_state.dirty = true;
+    } else {
+        app_state.ui_prefs.mode = model.mode;
+        app_state.ui_prefs.accent_hex = model.accent_hex.clone();
+        app_state.ui_prefs.intensity = model.intensity;
+    }
+    app_state.ui_prefs.density = model.density;
+    app_state.ui_prefs.grid_contrast = model.grid_contrast;
+    app_state.ui_prefs.selection_outline = model.selection_outline;
+    app_state.ui_prefs.overlay_opacity = model.overlay_opacity;
+    app_state.ui_prefs.rendering_quality = model.rendering_quality;
+    app_state.ui_prefs.textured_materials = model.textured_materials;
+    app_state.ui_prefs.use_project_appearance = model.use_project_appearance;
+    app_state.ui_state.layout.left_open = model.panel_left;
+    app_state.ui_state.layout.right_open = model.panel_right;
+    app_state.ui_state.layout.bottom_open = model.panel_bottom;
+    app_state.ui_prefs = app_state.ui_prefs.clone().clamp();
+    save_ui_prefs(&app_state.ui_prefs);
+    refresh_tokens(app_state);
 }
 
 /// Persist layout only when it changed.
@@ -976,6 +1219,21 @@ mod tests {
         let mut values = JointValues::default();
         apply_timeline_sample(&timeline, 1.0, &mut values);
         assert_eq!(values.get("arm", "j1"), 1.0);
+    }
+
+    #[test]
+    fn project_appearance_only_applies_with_the_override() {
+        let mut state = AppState::default();
+        // Application prefs: dark. Project: light.
+        state.ui_prefs.mode = ThemeMode::Dark;
+        state.project.appearance.mode = ThemeMode::Light;
+
+        let tokens = effective_tokens(&state);
+        assert!(tokens.background_primary.relative_luminance() < 0.1, "prefs dark wins by default");
+
+        state.ui_prefs.use_project_appearance = true;
+        let tokens = effective_tokens(&state);
+        assert!(tokens.background_primary.relative_luminance() > 0.5, "project light wins with override");
     }
 
     #[test]

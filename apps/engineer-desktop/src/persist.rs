@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 use engineer_core::{Project, ProjectError};
-use engineer_ui::LayoutState;
+use engineer_ui::{LayoutState, UiPreferences};
 
 const APP_NAME: &str = "Engineer";
 const LAYOUT_FILE: &str = "layout.json";
+const PREFS_FILE: &str = "ui_prefs.json";
 
 /// Get the project directory for config/storage.
 fn project_dirs() -> Option<ProjectDirs> {
@@ -43,6 +44,84 @@ fn layout_path() -> PathBuf {
     project_dirs()
         .map(|dirs| dirs.config_dir().join(LAYOUT_FILE))
         .unwrap_or_else(|| PathBuf::from(LAYOUT_FILE))
+}
+
+/// Load application preferences from disk (defaults when absent/invalid).
+pub fn load_ui_prefs() -> UiPreferences {
+    let path = prefs_path();
+    if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(prefs) = serde_json::from_slice::<UiPreferences>(&bytes) {
+            return prefs.clamp();
+        }
+    }
+    UiPreferences::default().clamp()
+}
+
+/// Save application preferences to disk.
+pub fn save_ui_prefs(prefs: &UiPreferences) {
+    if let Some(dirs) = project_dirs() {
+        let config_dir = dirs.config_dir();
+        if std::fs::create_dir_all(config_dir).is_ok() {
+            if let Ok(json) = serde_json::to_string_pretty(prefs) {
+                let _ = std::fs::write(config_dir.join(PREFS_FILE), json);
+            }
+        }
+    }
+}
+
+fn prefs_path() -> PathBuf {
+    project_dirs()
+        .map(|dirs| dirs.config_dir().join(PREFS_FILE))
+        .unwrap_or_else(|| PathBuf::from(PREFS_FILE))
+}
+
+/// Directory holding named preference profiles (`<name>.json` each).
+pub fn profiles_dir() -> PathBuf {
+    project_dirs()
+        .map(|dirs| dirs.config_dir().join("profiles"))
+        .unwrap_or_else(|| PathBuf::from("profiles"))
+}
+
+fn profile_path(name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err(format!("Invalid profile name '{name}'."));
+    }
+    Ok(profiles_dir().join(format!("{name}.json")))
+}
+
+/// Names of saved profiles (file stems), sorted.
+pub fn list_profiles() -> Vec<String> {
+    let dir = profiles_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("json") {
+                return None;
+            }
+            path.file_stem().map(|s| s.to_string_lossy().into_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Save preferences under a profile name.
+pub fn save_profile(name: &str, prefs: &UiPreferences) -> Result<(), String> {
+    let path = profile_path(name)?;
+    std::fs::create_dir_all(profiles_dir()).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| e.to_string())
+}
+
+/// Load a saved profile by name.
+pub fn load_profile(name: &str) -> Result<UiPreferences, String> {
+    let path = profile_path(name)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let prefs: UiPreferences = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(prefs.clamp())
 }
 
 /// Save a project to a file.

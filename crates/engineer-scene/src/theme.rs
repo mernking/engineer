@@ -68,6 +68,11 @@ pub struct ViewportSettings {
     pub grid_extent: u32,
     /// Every nth line is drawn as a major line.
     pub grid_major_every: u32,
+    /// Multiplier for grid line alpha (0.2..=1.5).
+    pub grid_alpha_scale: f32,
+    /// Selection highlight strength (0..=1).
+    pub selection_strength: f32,
+    pub shadows_enabled: bool,
 }
 
 impl Default for ViewportSettings {
@@ -77,6 +82,9 @@ impl Default for ViewportSettings {
             axes_visible: true,
             grid_extent: 20,
             grid_major_every: 5,
+            grid_alpha_scale: 1.0,
+            selection_strength: 0.6,
+            shadows_enabled: true,
         }
     }
 }

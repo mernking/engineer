@@ -73,13 +73,13 @@ UI (`engineer-ui` + desktop):
 - [x] Six-axis arm sample model; target gizmo in viewport
 - [x] Joint-space limits respected by the solver
 
-## M18 — UI completeness (from design D7)
+## M18 — UI completeness (done)
 
-- [ ] UI density (compact / standard / comfortable)
-- [ ] Monochrome intensity (high-contrast / standard / soft)
-- [ ] Viewport appearance sub-settings (grid contrast, overlay opacity,
+- [x] UI density (compact / standard / comfortable)
+- [x] Monochrome intensity (high-contrast / standard / soft)
+- [x] Viewport appearance sub-settings (grid contrast, overlay opacity,
       selection outline strength, rendering quality)
-- [ ] Project-level appearance override (explicit opt-in only)
+- [x] Project-level appearance override (explicit opt-in only)
 
 ## Future / recorded, not planned yet
 

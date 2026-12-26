@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
 use engineer_core::{Geom, MeshData, Robot};
 
-use crate::theme::SceneTheme;
+use crate::theme::{SceneTheme, ViewportSettings};
 
 /// Robots to display plus their loaded mesh data, keyed by mesh path.
 /// Bump `generation` after every change to force a rebuild.
@@ -20,6 +20,10 @@ pub struct SceneRobots {
     pub robots: Vec<Robot>,
     pub meshes: HashMap<String, MeshData>,
     pub generation: u64,
+    /// When false (default), links render as flat grayscale boxes and URDF
+    /// material colors/finishes are ignored. Enable from Settings >
+    /// Graphics > Textured materials.
+    pub textured: bool,
 }
 
 impl SceneRobots {
@@ -238,15 +242,15 @@ fn draw_ik_line(
     gizmos.line(from, target.world_position(offset), theme.accent);
 }
 
-fn default_material_color(visual_color: &Option<[u8; 4]>) -> Color {
+fn default_material_color(visual_color: &Option<[u8; 4]>, textured: bool) -> Color {
     match visual_color {
-        Some([r, g, b, a]) => Color::srgba(
+        Some([r, g, b, a]) if textured => Color::srgba(
             *r as f32 / 255.0,
             *g as f32 / 255.0,
             *b as f32 / 255.0,
             *a as f32 / 255.0,
         ),
-        None => Color::srgb(0.52, 0.55, 0.60),
+        _ => Color::srgb(0.52, 0.55, 0.60),
     }
 }
 
@@ -308,6 +312,7 @@ fn sync_robot_scene(
     values: Res<JointValues>,
     selection: Res<SceneSelection>,
     theme: Res<SceneTheme>,
+    viewport_settings: Res<ViewportSettings>,
     mut tracked: ResMut<RobotAssets>,
     mut links: Query<(Entity, &LinkNode, &mut Transform, Option<&LinkMaterials>), With<LinkNode>>,
     mut built_generation: Local<u64>,
@@ -355,7 +360,7 @@ fn sync_robot_scene(
     // Selection highlight (only when it changed).
     let current: SceneSelection = selection.clone();
     if last_selection.as_ref() != Some(&current) {
-        apply_highlight(&current, &theme, &links, &mut material_assets);
+        apply_highlight(&current, &theme, viewport_settings.selection_strength, &links, &mut material_assets);
         *last_selection = Some(current);
     }
 }
@@ -363,6 +368,7 @@ fn sync_robot_scene(
 fn apply_highlight(
     selection: &SceneSelection,
     theme: &SceneTheme,
+    strength: f32,
     links: &Query<(Entity, &LinkNode, &mut Transform, Option<&LinkMaterials>), With<LinkNode>>,
     materials: &mut Assets<StandardMaterial>,
 ) {
@@ -377,10 +383,11 @@ fn apply_highlight(
                     // Emissive is linear RGBA with no intensity knob in 0.20;
                     // bake the strength into the colour.
                     let lin: LinearRgba = theme.accent.into();
+                    let factor = 0.55 * (0.25 + strength.clamp(0.0, 1.0));
                     material.emissive = LinearRgba::new(
-                        lin.red * 0.55,
-                        lin.green * 0.55,
-                        lin.blue * 0.55,
+                        lin.red * factor,
+                        lin.green * factor,
+                        lin.blue * factor,
                         lin.alpha,
                     );
                 } else {
@@ -433,11 +440,11 @@ fn rebuild(
                 .id();
 
             for visual in link.draw_visuals() {
-                let base = default_material_color(&visual.color);
+                let base = default_material_color(&visual.color, robots.textured);
                 let material_handle = material_assets.add(StandardMaterial {
                     base_color: base,
-                    perceptual_roughness: 0.55,
-                    metallic: 0.05,
+                    perceptual_roughness: if robots.textured { 0.45 } else { 0.85 },
+                    metallic: if robots.textured { 0.1 } else { 0.0 },
                     ..default()
                 });
                 material_track.push(material_handle.clone());
@@ -584,6 +591,20 @@ mod tests {
     }
 
     #[test]
+    fn untextured_materials_are_gray_regardless_of_urdf_color() {
+        let red = Some([255, 0, 0, 255]);
+        assert_eq!(
+            default_material_color(&red, false),
+            Color::srgb(0.52, 0.55, 0.60)
+        );
+        assert_eq!(
+            default_material_color(&red, true),
+            Color::srgba(1.0, 0.0, 0.0, 1.0)
+        );
+        assert!(!SceneRobots::default().textured, "textured off by default");
+    }
+
+    #[test]
     fn z_up_fix_only_rotates_cylinders() {
         assert_eq!(z_up_fix(&Geom::Box { size: [1.0; 3] }), Quat::IDENTITY);
         assert_ne!(
@@ -621,6 +642,7 @@ mod tests {
         app.init_asset::<Mesh>();
         app.init_asset::<StandardMaterial>();
         app.init_resource::<SceneTheme>();
+        app.init_resource::<ViewportSettings>();
         app.add_plugins(RobotScenePlugin);
 
         let mut robots = SceneRobots::default();

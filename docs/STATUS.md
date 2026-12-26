@@ -1,8 +1,8 @@
 # Engineer — Status
 
-Last updated: 2026-12-25
-Current milestone: **M18 — UI completeness** (next)
-State: M17 complete, M18 starting
+Last updated: 2026-12-26
+Current milestone: **M19 — C++ programming environment** (next)
+State: M18 complete, M19 starting
 
 ## Where we are
 

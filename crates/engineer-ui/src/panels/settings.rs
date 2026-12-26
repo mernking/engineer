@@ -1,95 +1,464 @@
-//! Settings window - appearance and application settings.
+//! Preferences dialog — sidebar categories (General / Layout / Graphics),
+//! profile saving, and Apply/OK/Cancel semantics.
+//!
+//! Edits accumulate in the [`SettingsModel`] (owned by the desktop app
+//! while the dialog is open); nothing is written back until Apply/OK.
+//! Cancel discards the model.
 
-use egui::{Ui, Color32, Grid};
-use engineer_core::{Rgba, ThemeMode, ThemeTokens, DEFAULT_ACCENT_HEX};
+use egui::{CollapsingHeader, Color32, Grid, RichText, ScrollArea, Slider, Ui};
+use engineer_core::{MonochromeIntensity, Rgba, ThemeMode, ThemeTokens, DEFAULT_ACCENT_HEX};
 
-/// Draw the Settings window.
-///
-/// Returns `true` if the theme tokens changed.
-pub fn draw_settings(ui: &mut Ui, tokens: &mut ThemeTokens, mode: &mut ThemeMode, accent_hex: &mut String) -> bool {
-    let mut changed = false;
-    
-    Grid::new("settings_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            // Theme mode
-            ui.label("Theme mode");
-            egui::ComboBox::from_id_salt("theme_mode")
-                .selected_text(mode.label())
-                .show_ui(ui, |ui| {
-                    for m in ThemeMode::ALL {
-                        if ui.selectable_value(mode, m, m.label()).changed() {
-                            changed = true;
-                        }
-                    }
-                });
-            ui.end_row();
+use crate::layout::{RenderingQuality, UiDensity};
 
-            // Accent color hex input
-            ui.label("Accent color");
-            let mut hex = accent_hex.clone();
-            let response = ui.add(egui::TextEdit::singleline(&mut hex).hint_text("#rrggbb"));
-            if response.changed() {
-                if let Ok(rgba) = Rgba::from_hex(&hex) {
-                    *accent_hex = hex;
-                    *tokens = ThemeTokens::for_mode(*mode, rgba);
-                    changed = true;
+/// Which preferences page is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPage {
+    #[default]
+    General,
+    Layout,
+    Graphics,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 3] = [SettingsPage::General, SettingsPage::Layout, SettingsPage::Graphics];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsPage::General => "General",
+            SettingsPage::Layout => "Layout",
+            SettingsPage::Graphics => "Graphics",
+        }
+    }
+}
+
+/// What the dialog asks the caller (desktop) to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingsAction {
+    None,
+    Apply,
+    Ok,
+    Cancel,
+    ImportProfile,
+    SaveProfile(String),
+    LoadProfile(String),
+    /// Reset-layout was requested on the Layout page (with Apply).
+    ResetLayout,
+}
+
+/// Editable settings state for one dialog session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsModel {
+    pub page: SettingsPage,
+    pub search: String,
+    // Appearance (source depends on editing_project)
+    pub mode: ThemeMode,
+    pub accent_hex: String,
+    pub intensity: MonochromeIntensity,
+    pub use_project_appearance: bool,
+    pub editing_project: bool,
+    // Layout
+    pub density: UiDensity,
+    pub panel_left: bool,
+    pub panel_right: bool,
+    pub panel_bottom: bool,
+    // Graphics / viewport
+    pub grid_contrast: f32,
+    pub selection_outline: f32,
+    pub overlay_opacity: f32,
+    pub rendering_quality: RenderingQuality,
+    pub textured_materials: bool,
+    // Profiles (runtime only)
+    pub profiles: Vec<String>,
+    pub profile_name: String,
+    pub selected_profile: Option<String>,
+}
+
+impl SettingsModel {
+    /// Preview tokens for the model as currently edited (contrast warning).
+    pub fn preview_tokens(&self) -> ThemeTokens {
+        let accent = Rgba::from_hex(&self.accent_hex)
+            .unwrap_or_else(|_| Rgba::from_hex(DEFAULT_ACCENT_HEX).unwrap());
+        ThemeTokens::for_mode_intensity(self.mode, accent, self.intensity)
+    }
+
+    /// Restore defaults for one page only ("Restore page defaults").
+    pub fn reset_page(&mut self, page: SettingsPage) {
+        match page {
+            SettingsPage::General => {
+                self.mode = ThemeMode::Dark;
+                self.accent_hex = DEFAULT_ACCENT_HEX.to_string();
+                self.intensity = MonochromeIntensity::Standard;
+                self.use_project_appearance = false;
+            }
+            SettingsPage::Layout => {
+                self.density = UiDensity::Standard;
+                self.panel_left = true;
+                self.panel_right = true;
+                self.panel_bottom = true;
+            }
+            SettingsPage::Graphics => {
+                self.grid_contrast = 1.0;
+                self.selection_outline = 0.6;
+                self.overlay_opacity = 0.85;
+                self.rendering_quality = RenderingQuality::Medium;
+                self.textured_materials = false;
+            }
+        }
+    }
+}
+
+/// Draw the whole Preferences dialog body. Returns the action requested
+/// by a button this frame (`SettingsAction::None` while merely editing).
+pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
+    let mut action = SettingsAction::None;
+
+    // Header row: title left, search right.
+    egui::Sides::new()
+        .show(
+            ui,
+            |ui| {
+                ui.heading("Preferences");
+            },
+            |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut model.search)
+                        .hint_text("Search preferences")
+                        .desired_width(220.0),
+                );
+            },
+        );
+    ui.separator();
+
+    ui.horizontal_top(|ui| {
+        // Sidebar (filtered by search).
+        ui.set_width(150.0);
+        ui.vertical(|ui| {
+            ui.weak("WORKSPACE");
+            for page in SettingsPage::ALL {
+                if !model.search.is_empty()
+                    && !page.label().to_lowercase().contains(&model.search.to_lowercase())
+                {
+                    continue;
+                }
+                if ui
+                    .selectable_label(model.page == page, page.label())
+                    .clicked()
+                {
+                    model.page = page;
                 }
             }
-            // Color preview
-            if let Ok(rgba) = Rgba::from_hex(&accent_hex) {
-                ui.painter().rect_filled(
-                    response.rect.expand(4.0),
-                    4.0,
-                    Color32::from_rgb(rgba.r, rgba.g, rgba.b),
-                );
-            }
-            ui.end_row();
+        });
 
-            // Preset colors
-            ui.label("Presets");
-            ui.horizontal(|ui| {
-                for preset_hex in [
-                    "#3b82f6", // blue (default)
-                    "#22c55e", // green
-                    "#eab308", // yellow
-                    "#ef4444", // red
-                    "#a855f7", // purple
-                    "#ec4899", // pink
-                    "#06b6d4", // cyan
-                    "#f97316", // orange
-                ] {
-                    let rgba = Rgba::from_hex(preset_hex).unwrap();
-                    let rect = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click()).0;
-                    ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(rgba.r, rgba.g, rgba.b));
-                    if ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.primary_clicked()) {
-                        *accent_hex = preset_hex.to_string();
-                        *tokens = ThemeTokens::for_mode(*mode, rgba);
-                        changed = true;
-                    }
+        ui.separator();
+
+        // Content page.
+        ScrollArea::vertical()
+            .id_salt("settings_content")
+            .max_height(380.0)
+            .show(ui, |ui| {
+                let page_action = match model.page {
+                    SettingsPage::General => draw_general_page(ui, model),
+                    SettingsPage::Layout => draw_layout_page(ui, model),
+                    SettingsPage::Graphics => draw_graphics_page(ui, model),
+                };
+                if page_action != SettingsAction::None {
+                    action = page_action;
                 }
             });
-            ui.end_row();
+    });
 
-            // Contrast warning
-            if let Some(warning) = tokens.accent_warning() {
-                ui.label("");
-                ui.colored_label(ui.visuals().warn_fg_color, "Warning:");
-                ui.label(warning);
-                ui.end_row();
-            }
+    ui.separator();
 
-            // Reset to default
-            ui.label("");
-            if ui.button("Reset to default").clicked() {
-                *mode = ThemeMode::Dark;
-                *accent_hex = DEFAULT_ACCENT_HEX.to_string();
-                *tokens = ThemeTokens::for_mode(ThemeMode::Dark, Rgba::from_hex(DEFAULT_ACCENT_HEX).unwrap());
-                changed = true;
+    // Bottom bar: restore (left), Cancel / Apply / OK (right).
+    ui.horizontal(|ui| {
+        if ui.button("Restore page defaults").clicked() {
+            model.reset_page(model.page);
+            action = SettingsAction::Apply;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let selection = ui.visuals().selection.clone();
+            let ok = egui::Button::new(
+                RichText::new("OK").color(selection.stroke.color),
+            )
+            .fill(selection.bg_fill);
+            if ui.add(ok).clicked() {
+                action = SettingsAction::Ok;
             }
-            ui.end_row();
+            if ui.button("Apply").clicked() {
+                action = SettingsAction::Apply;
+            }
+            if ui.button("Cancel").clicked() {
+                action = SettingsAction::Cancel;
+            }
         });
-    
-    changed
+    });
+
+    action
+}
+
+fn draw_general_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
+    let mut action = SettingsAction::None;
+
+    CollapsingHeader::new("Appearance")
+        .default_open(true)
+        .show(ui, |ui| {
+            let preview = model.preview_tokens();
+            Grid::new("appearance_grid")
+                .num_columns(2)
+                .spacing([20.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Theme mode");
+                    egui::ComboBox::from_id_salt("theme_mode")
+                        .selected_text(model.mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in ThemeMode::ALL {
+                                ui.selectable_value(&mut model.mode, m, m.label());
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Accent color");
+                    let mut hex = model.accent_hex.clone();
+                    let response =
+                        ui.add(egui::TextEdit::singleline(&mut hex).hint_text("#rrggbb"));
+                    if response.changed() && Rgba::from_hex(&hex).is_ok() {
+                        model.accent_hex = hex;
+                    }
+                    if let Ok(rgba) = Rgba::from_hex(&model.accent_hex) {
+                        ui.painter().rect_filled(
+                            response.rect.expand(4.0),
+                            4.0,
+                            Color32::from_rgb(rgba.r, rgba.g, rgba.b),
+                        );
+                    }
+                    ui.end_row();
+
+                    ui.label("Presets");
+                    ui.horizontal(|ui| {
+                        for preset_hex in [
+                            "#3b82f6", "#22c55e", "#eab308", "#ef4444", "#a855f7", "#ec4899",
+                            "#06b6d4", "#f97316",
+                        ] {
+                            let rgba = Rgba::from_hex(preset_hex).unwrap();
+                            let rect = ui
+                                .allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click())
+                                .0;
+                            ui.painter().rect_filled(
+                                rect,
+                                4.0,
+                                Color32::from_rgb(rgba.r, rgba.g, rgba.b),
+                            );
+                            if ui.rect_contains_pointer(rect)
+                                && ui.input(|i| i.pointer.primary_clicked())
+                            {
+                                model.accent_hex = preset_hex.to_string();
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    if let Some(warning) = preview.accent_warning() {
+                        ui.label("");
+                        ui.colored_label(ui.visuals().warn_fg_color, "Warning:");
+                        ui.label(warning);
+                        ui.end_row();
+                    }
+
+                    ui.label("Monochrome intensity");
+                    egui::ComboBox::from_id_salt("intensity")
+                        .selected_text(model.intensity.label())
+                        .show_ui(ui, |ui| {
+                            for value in MonochromeIntensity::ALL {
+                                ui.selectable_value(
+                                    &mut model.intensity,
+                                    value,
+                                    value.label(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+                });
+        });
+
+    CollapsingHeader::new(format!("Profiles ({} saved)", model.profiles.len()))
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut model.profile_name)
+                        .hint_text("Name this setup")
+                        .desired_width(200.0),
+                );
+                let name = model.profile_name.trim().to_string();
+                if ui
+                    .add_enabled(!name.is_empty(), egui::Button::new("Save as new"))
+                    .clicked()
+                {
+                    action = SettingsAction::SaveProfile(name);
+                }
+                if ui.button("Import...").clicked() {
+                    action = SettingsAction::ImportProfile;
+                }
+            });
+            ui.add_space(4.0);
+            if model.profiles.is_empty() {
+                ui.weak("No saved profiles yet. Name this setup and choose Save as new.");
+            }
+            for name in model.profiles.clone() {
+                let selected = model.selected_profile.as_deref() == Some(name.as_str());
+                if ui.selectable_label(selected, &name).clicked() {
+                    model.selected_profile = Some(name.clone());
+                    action = SettingsAction::LoadProfile(name);
+                }
+            }
+        });
+
+    CollapsingHeader::new("Project appearance")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.checkbox(
+                &mut model.use_project_appearance,
+                "Use project appearance (theme, accent, intensity)",
+            );
+            if model.editing_project {
+                ui.weak("Currently editing this project's appearance. Application settings keep their own values.");
+            } else {
+                ui.weak("Application appearance is active. Enable the override, reopen Settings, and projects can carry their own theme.");
+            }
+        });
+
+    action
+}
+
+fn draw_layout_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
+    let mut action = SettingsAction::None;
+
+    CollapsingHeader::new("Interface density")
+        .default_open(true)
+        .show(ui, |ui| {
+            Grid::new("layout_grid")
+                .num_columns(2)
+                .spacing([20.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Density");
+                    egui::ComboBox::from_id_salt("density")
+                        .selected_text(model.density.label())
+                        .show_ui(ui, |ui| {
+                            for value in UiDensity::ALL {
+                                ui.selectable_value(
+                                    &mut model.density,
+                                    value,
+                                    value.label(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+                });
+        });
+
+    CollapsingHeader::new("Panels")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.checkbox(&mut model.panel_left, "Scene Explorer (left)");
+            ui.checkbox(&mut model.panel_right, "Properties (right)");
+            ui.checkbox(&mut model.panel_bottom, "Console / Timeline (bottom)");
+            ui.add_space(4.0);
+            if ui.button("Reset layout to defaults").clicked() {
+                action = SettingsAction::ResetLayout;
+            }
+        });
+
+    action
+}
+
+fn draw_graphics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
+    CollapsingHeader::new("Viewport")
+        .default_open(true)
+        .show(ui, |ui| {
+            Grid::new("graphics_grid")
+                .num_columns(2)
+                .spacing([20.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Grid contrast");
+                    ui.add(Slider::new(&mut model.grid_contrast, 0.2..=1.5).suffix("x"));
+                    ui.end_row();
+
+                    ui.label("Selection outline");
+                    ui.add(Slider::new(&mut model.selection_outline, 0.0..=1.0));
+                    ui.end_row();
+
+                    ui.label("Overlay opacity");
+                    ui.add(Slider::new(&mut model.overlay_opacity, 0.3..=1.0));
+                    ui.end_row();
+
+                    ui.label("Rendering quality");
+                    egui::ComboBox::from_id_salt("rendering_quality")
+                        .selected_text(model.rendering_quality.label())
+                        .show_ui(ui, |ui| {
+                            for value in RenderingQuality::ALL {
+                                ui.selectable_value(
+                                    &mut model.rendering_quality,
+                                    value,
+                                    value.label(),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Textured materials");
+                    ui.checkbox(&mut model.textured_materials, "URDF colors and finishes");
+                    ui.end_row();
+                });
+            ui.weak("Off by default: links render as flat grayscale boxes. Turn on to use each URDF material's color.");
+        });
+
+    // The ResetLayout action is produced on the Layout page; Graphics has
+    // no page-level actions beyond direct model edits.
+    SettingsAction::None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model() -> SettingsModel {
+        SettingsModel {
+            page: SettingsPage::General,
+            search: String::new(),
+            mode: ThemeMode::Dark,
+            accent_hex: DEFAULT_ACCENT_HEX.to_string(),
+            intensity: MonochromeIntensity::Standard,
+            use_project_appearance: false,
+            editing_project: false,
+            density: UiDensity::Standard,
+            panel_left: true,
+            panel_right: true,
+            panel_bottom: true,
+            grid_contrast: 1.0,
+            selection_outline: 0.6,
+            overlay_opacity: 0.85,
+            rendering_quality: RenderingQuality::Medium,
+            textured_materials: false,
+            profiles: vec![],
+            profile_name: String::new(),
+            selected_profile: None,
+        }
+    }
+
+    #[test]
+    fn reset_page_only_touches_that_page() {
+        let mut m = model();
+        m.mode = ThemeMode::Light;
+        m.density = UiDensity::Compact;
+        m.grid_contrast = 0.2;
+        m.reset_page(SettingsPage::Graphics);
+        assert_eq!(m.grid_contrast, 1.0);
+        assert_eq!(m.mode, ThemeMode::Light, "general untouched");
+        assert_eq!(m.density, UiDensity::Compact, "layout untouched");
+    }
+
+    #[test]
+    fn textured_materials_default_off_in_model() {
+        assert!(!model().textured_materials);
+    }
 }

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use engineer_core::{DEFAULT_ACCENT_HEX, MonochromeIntensity, Rgba, ThemeMode};
+
 /// Which tab the bottom panel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -7,6 +9,139 @@ pub enum BottomTab {
     #[default]
     Console,
     Timeline,
+}
+
+/// Interface density: spacing and row height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl UiDensity {
+    pub const ALL: [UiDensity; 3] = [UiDensity::Compact, UiDensity::Standard, UiDensity::Comfortable];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UiDensity::Compact => "Compact",
+            UiDensity::Standard => "Standard",
+            UiDensity::Comfortable => "Comfortable",
+        }
+    }
+
+    /// (item_spacing, button_padding, row height) in egui points.
+    pub fn metrics(self) -> ((f32, f32), (f32, f32), f32) {
+        match self {
+            UiDensity::Compact => ((6.0, 3.0), (6.0, 2.0), 20.0),
+            UiDensity::Standard => ((8.0, 4.0), (8.0, 3.0), 24.0),
+            UiDensity::Comfortable => ((10.0, 6.0), (10.0, 5.0), 30.0),
+        }
+    }
+}
+
+/// Rendering quality preset for the viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderingQuality {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl RenderingQuality {
+    pub const ALL: [RenderingQuality; 3] = [
+        RenderingQuality::Low,
+        RenderingQuality::Medium,
+        RenderingQuality::High,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RenderingQuality::Low => "Low (no shadows)",
+            RenderingQuality::Medium => "Medium",
+            RenderingQuality::High => "High",
+        }
+    }
+
+    pub fn shadows_enabled(self) -> bool {
+        !matches!(self, RenderingQuality::Low)
+    }
+}
+
+/// Application-level preferences, persisted in the config directory.
+/// Project appearance (mode/accent/intensity) lives in the project and is
+/// only used when `use_project_appearance` is explicitly on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiPreferences {
+    #[serde(default)]
+    pub mode: ThemeMode,
+    #[serde(default = "default_accent_hex")]
+    pub accent_hex: String,
+    #[serde(default)]
+    pub intensity: MonochromeIntensity,
+    #[serde(default)]
+    pub density: UiDensity,
+    #[serde(default)]
+    pub use_project_appearance: bool,
+    #[serde(default = "default_grid_contrast")]
+    pub grid_contrast: f32,
+    #[serde(default = "default_selection_outline")]
+    pub selection_outline: f32,
+    #[serde(default = "default_overlay_opacity")]
+    pub overlay_opacity: f32,
+    #[serde(default)]
+    pub rendering_quality: RenderingQuality,
+    /// URDF material colors/finishes on links. Off by default: flat
+    /// grayscale boxes (see `SceneRobots::textured` in engineer-scene).
+    #[serde(default)]
+    pub textured_materials: bool,
+}
+
+fn default_accent_hex() -> String {
+    DEFAULT_ACCENT_HEX.to_string()
+}
+fn default_grid_contrast() -> f32 {
+    1.0
+}
+fn default_selection_outline() -> f32 {
+    0.6
+}
+fn default_overlay_opacity() -> f32 {
+    0.85
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            mode: ThemeMode::Dark,
+            accent_hex: default_accent_hex(),
+            intensity: MonochromeIntensity::Standard,
+            density: UiDensity::Standard,
+            use_project_appearance: false,
+            grid_contrast: default_grid_contrast(),
+            selection_outline: default_selection_outline(),
+            overlay_opacity: default_overlay_opacity(),
+            rendering_quality: RenderingQuality::Medium,
+            textured_materials: false,
+        }
+    }
+}
+
+impl UiPreferences {
+    /// Clamp numeric ranges into sane bounds; repair an unparseable accent.
+    pub fn clamp(mut self) -> Self {
+        self.grid_contrast = self.grid_contrast.clamp(0.2, 1.5);
+        self.selection_outline = self.selection_outline.clamp(0.0, 1.0);
+        self.overlay_opacity = self.overlay_opacity.clamp(0.3, 1.0);
+        if Rgba::from_hex(&self.accent_hex).is_err() {
+            self.accent_hex = default_accent_hex();
+        }
+        self
+    }
 }
 
 /// Persisted layout state for the application shell.
@@ -85,5 +220,34 @@ mod tests {
         let json = serde_json::to_string(&state).unwrap();
         let back: LayoutState = serde_json::from_str(&json).unwrap();
         assert_eq!(state, back);
+    }
+
+    #[test]
+    fn ui_preferences_round_trip_and_clamp() {
+        let prefs = UiPreferences {
+            density: UiDensity::Compact,
+            grid_contrast: 99.0,
+            selection_outline: -1.0,
+            overlay_opacity: 4.0,
+            accent_hex: "not-a-color".to_string(),
+            ..UiPreferences::default()
+        };
+        let clamped = prefs.clone().clamp();
+        assert_eq!(clamped.grid_contrast, 1.5);
+        assert_eq!(clamped.selection_outline, 0.0);
+        assert_eq!(clamped.overlay_opacity, 1.0);
+        assert_eq!(clamped.accent_hex, DEFAULT_ACCENT_HEX);
+
+        let json = serde_json::to_string(&clamped).unwrap();
+        let back: UiPreferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(clamped, back);
+    }
+
+    #[test]
+    fn density_metrics_increase_with_comfort() {
+        let compact = UiDensity::Compact.metrics().2;
+        let standard = UiDensity::Standard.metrics().2;
+        let comfortable = UiDensity::Comfortable.metrics().2;
+        assert!(compact < standard && standard < comfortable);
     }
 }
