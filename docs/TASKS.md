@@ -83,6 +83,13 @@ UI (`engineer-ui` + desktop):
 
 ## Future / recorded, not planned yet
 
+- **bevy_render surface-format patch** (`vendor/bevy_render`, ADR-0004):
+  remove when Bevy or bevy_egui fixes format selection upstream.
+  Re-apply deliberately at every Bevy bump.
+- **Disk pressure**: `target/` reached 25G on the dev machine (100% disk).
+  Duplicate-hash artifacts pruned via `/tmp/opencode/prune_deps.py`
+  (keep 2 newest per crate). Re-run when builds start failing.
+
 - **External control + audio** — see `docs/control-and extras.md`:
   room for external control support and a Steam Audio system (HRTF 3D
   positional audio, occlusion/reverb). Steam Audio is a native C library
