@@ -1061,6 +1061,30 @@ fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
     refresh_tokens(app_state);
 }
 
+/// Resolve a possibly-relative path against the current directory and
+/// lexical-normalize `.`/`..` components (no filesystem canon needed
+/// beyond existence checks by callers).
+fn absolutize(path: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 /// Start a background compile of the selected program.
 /// `run_after` starts the program when the build succeeds.
 fn start_build(app_state: &mut AppState, build_job: &mut BuildJob, run_after: bool) {
@@ -1092,7 +1116,19 @@ fn start_run(app_state: &mut AppState, run_state: &mut RunState, exe: PathBuf) {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
     let mut runtime = ProgrammingRuntime::new(app_state.project.robots.clone());
-    let cwd = programs_dir(app_state);
+    let cwd = absolutize(&programs_dir(app_state));
+    // The build output path may be relative (programs/cpp/build/<name>);
+    // resolving it against the process cwd BEFORE setting the child's
+    // cwd avoids the programs/cpp/programs/cpp double-prefix bug.
+    let exe = absolutize(&exe);
+    if !exe.exists() {
+        app_state.log(
+            LogLevel::Error,
+            format!("Program binary not found: {} (build it first)", exe.display()),
+        );
+        app_state.program_status = "Binary not found (build first).".to_string();
+        return;
+    }
     std::thread::spawn(move || {
         let spawned = Command::new(&exe)
             .current_dir(&cwd)
@@ -1102,7 +1138,10 @@ fn start_run(app_state: &mut AppState, run_state: &mut RunState, exe: PathBuf) {
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
-                let _ = tx.send(ProgEvent::Logs(vec![format!("Could not start program: {e}")]));
+                let _ = tx.send(ProgEvent::Logs(vec![format!(
+                    "Could not start program '{}': {e}",
+                    exe.display()
+                )]));
                 let _ = tx.send(ProgEvent::Exited(-1));
                 return;
             }
@@ -1590,6 +1629,20 @@ mod tests {
     }
 
     #[test]
+    fn absolutize_joins_relative_paths_without_double_prefixes() {
+        let cwd = std::env::current_dir().unwrap();
+        let rel = absolutize(Path::new("programs/cpp/build/demo"));
+        assert!(rel.is_absolute());
+        assert_eq!(rel, cwd.join("programs/cpp/build/demo"));
+
+        let dotted = absolutize(Path::new("programs/cpp/../cpp/build/demo"));
+        assert_eq!(dotted, cwd.join("programs/cpp/build/demo"));
+
+        let abs = absolutize(&cwd.join("x/y"));
+        assert_eq!(abs, cwd.join("x/y"));
+    }
+
+    #[test]
     fn ik_solve_moves_the_tool_to_the_target() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/robots/sample_6dof_arm.urdf");
@@ -1633,6 +1686,36 @@ mod tests {
         assert_eq!(clamp_joint_value(&state.project, "tiny/j1", 5.0), 1.0);
         assert_eq!(clamp_joint_value(&state.project, "tiny/j1", -5.0), -1.0);
         assert_eq!(clamp_joint_value(&state.project, "nope/j1", 5.0), 5.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod runspawn_tests {
+    use super::*;
+    use std::process::Command as Cmd;
+
+    /// Mimic exactly what start_run does: build an exe path relative to
+    /// programs dir, absolutize it, absolutize cwd, spawn with that cwd.
+    /// A relative exe with a relative cwd used to fail with ENOENT.
+    #[test]
+    fn start_run_spawns_with_absolute_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "eng-run-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Build a tiny "program" that prints nothing and exits 0.
+        let exe = dir.join("prog");
+        std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let cwd = absolutize(&dir);
+        let exe_abs = absolutize(&exe);
+        assert!(exe_abs.is_absolute(), "exe must be absolute, got {exe_abs:?}");
+        assert!(exe_abs.exists());
+        assert!(cwd.is_absolute());
+        let out = Cmd::new(&exe_abs).current_dir(&cwd).output().unwrap();
+        assert!(out.status.success());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
