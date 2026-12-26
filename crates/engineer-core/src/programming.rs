@@ -538,6 +538,53 @@ mod tests {
     }
 
     #[test]
+    fn sdk_example_compiles_and_runs_against_the_runtime() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+
+        if find_compiler(SourceLanguage::Cpp).is_none() {
+            return;
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let include_dir = root.join("sdk/cpp");
+        let source = root.join("examples/programs/demo_arm.cpp");
+        let out_dir = std::env::temp_dir().join("engineer-sdk-test");
+
+        let built = build_program(SourceLanguage::Cpp, &source, &out_dir, &include_dir);
+        assert!(built.success, "build diagnostics: {}", built.diagnostics);
+        let exe = built.output_path.expect("built binary");
+
+        // Host runtime over the sample arm, wired to the child's pipes.
+        let urdf = root.join("examples/robots/sample_arm.urdf");
+        let report = crate::urdf::import_file(&urdf).expect("sample arm imports");
+        let mut runtime = Runtime::new(vec![report.robot]);
+
+        let mut child = Command::new(&exe)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn demo program");
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+
+        for line in stdout.lines() {
+            let line = line.expect("child stdout line");
+            let response = runtime.handle_line(&line);
+            runtime.step(0.1);
+            writeln!(stdin, "{response}").expect("write response");
+            stdin.flush().expect("flush response");
+        }
+        let status = child.wait().expect("wait for demo");
+        assert!(status.success(), "demo exited with {status}");
+
+        let values = runtime.joint_values();
+        assert_eq!(values["sample_arm/shoulder_yaw"], 0.5);
+        let logs = runtime.take_logs();
+        assert!(logs.iter().any(|l| l.contains("done")), "{logs:?}");
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
     fn builds_a_hello_program_and_reports_errors() {
         if find_compiler(SourceLanguage::Cpp).is_none() {
             return; // no compiler on this machine; detection path covered above
