@@ -89,6 +89,15 @@ Rust builds compile `sdk/rust/engineer.rs` to an rlib and link with
 `--extern` (no Cargo). Compiler overrides: `ENGINEER_PYTHON`,
 `ENGINEER_RUSTC`.
 
+Controllers are **user-created, never automatic** (Webots-style):
+right-click a robot in the Scene Explorer → Create controller wizard
+(language + name) writes `programs/controllers/<robot>/<file>` from the
+per-language templates and opens it in a VSCode-style editor tab
+(closable, scrollable tabs; Build/Run/Stop toolbar above the editor;
+open-externally for IDEs). Robot context menu also offers rename,
+URDF export (`core::export_robot_urdf`), and delete. Explorer section
+icons are Lucide-derived painter shapes (`assets/icons/`, ISC).
+
 ## M21 — Internal AI agent (Phase 5, first half)
 
 The agent the user talks to in natural language ("bring the sample arm

@@ -19,6 +19,8 @@ use egui::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProgramsView {
     pub files: Vec<String>,
+    /// Open editor tabs (program-relative paths), in display order.
+    pub tabs: Vec<String>,
     pub selected: String,
     pub build_status: String,
     pub running: bool,
@@ -30,6 +32,8 @@ pub struct ProgramsView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProgramCommand {
     Open(String),
+    /// Open the selected file in the user's external editor/IDE.
+    OpenExternal,
     Build,
     Run,
     Stop,
@@ -39,6 +43,19 @@ pub enum ProgramCommand {
 pub struct ProgramsOutput {
     pub command: Option<ProgramCommand>,
     pub source_changed: bool,
+    /// Open this file in a new editor tab.
+    pub open_tab: Option<String>,
+    /// Close this editor tab.
+    pub close_tab: Option<String>,
+    /// Make this editor tab active.
+    pub activate_tab: Option<String>,
+}
+
+fn display_name(rel_path: &str) -> String {
+    std::path::Path::new(rel_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rel_path.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -403,13 +420,74 @@ pub fn draw_programs(ui: &mut Ui, view: &ProgramsView, source: &mut String) -> P
         ui.heading("Programs");
         ui.separator();
 
-        if view.files.is_empty() {
-            ui.weak("No C++ programs yet. A demo program is created in programs/cpp on startup.");
-        }
-        for file in &view.files {
-            if ui.selectable_label(view.selected == *file, file).clicked() {
-                output.command = Some(ProgramCommand::Open(file.clone()));
+        // Toolbar directly above the editor (where the code is written):
+        // Build/Run/Stop act on the active tab; Open lists program files.
+        ui.horizontal(|ui| {
+            let has_file = !view.selected.is_empty();
+            if ui
+                .add_enabled(!view.running && has_file, egui::Button::new("Build"))
+                .clicked()
+            {
+                output.command = Some(ProgramCommand::Build);
             }
+            if ui
+                .add_enabled(!view.running && has_file, egui::Button::new("Run"))
+                .clicked()
+            {
+                output.command = Some(ProgramCommand::Run);
+            }
+            if ui.add_enabled(view.running, egui::Button::new("Stop")).clicked() {
+                output.command = Some(ProgramCommand::Stop);
+            }
+            if ui
+                .add_enabled(has_file, egui::Button::new("Open externally..."))
+                .clicked()
+            {
+                output.command = Some(ProgramCommand::OpenExternal);
+            }
+            ui.menu_button("Open...", |ui| {
+                if view.files.is_empty() {
+                    ui.weak("No program files yet.");
+                }
+                for file in &view.files {
+                    if ui.button(display_name(file)).clicked() {
+                        output.open_tab = Some(file.clone());
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if view.running {
+            ui.label("Running… (Stop to end)");
+        } else if !view.selected.is_empty() && !view.build_status.is_empty() {
+            ui.weak(&view.build_status);
+        }
+
+        // Tab bar: open files, horizontally scrollable, each closable.
+        if view.tabs.is_empty() {
+            ui.weak("No file open. Use Open... above, or create a controller from the Explorer.");
+        } else {
+            ScrollArea::horizontal()
+                .id_salt("program_tabs_scroll")
+                .auto_shrink([true, true])
+                .max_height(28.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for tab in &view.tabs {
+                            let is_active = view.selected == *tab;
+                            if ui
+                                .selectable_label(is_active, display_name(tab))
+                                .clicked()
+                            {
+                                output.activate_tab = Some(tab.clone());
+                            }
+                            if ui.small_button("x").on_hover_text("Close tab").clicked() {
+                                output.close_tab = Some(tab.clone());
+                            }
+                            ui.add_space(2.0);
+                        }
+                    });
+                });
         }
 
         ui.separator();
@@ -448,11 +526,16 @@ pub fn draw_programs(ui: &mut Ui, view: &ProgramsView, source: &mut String) -> P
         let mut new_cache: Option<CompletionCache> = None;
         let mut chosen: Option<String> = None;
 
+        // Fill the rest of the panel height (VSCode-style editor area).
+        let editor_height = ui.available_height();
         ScrollArea::vertical()
             .id_salt("program_editor_scroll")
             .auto_shrink([false, false])
-            .max_height(320.0)
+            .max_height(editor_height)
             .show(ui, |ui| {
+                // Grow the editor to fill the scroll viewport height.
+                let row_height = ui.text_style_height(&TextStyle::Monospace);
+                let rows = ((ui.available_height() / row_height.max(1.0)) as usize).clamp(5, 500);
                 let mut layouter = move |ui: &Ui, string: &dyn egui::TextBuffer, wrap_width: f32| {
                     let mut job = highlight_job(string.as_str(), font_id.clone(), colors);
                     job.wrap.max_width = wrap_width;
@@ -462,7 +545,7 @@ pub fn draw_programs(ui: &mut Ui, view: &ProgramsView, source: &mut String) -> P
                     .code_editor()
                     .layouter(&mut layouter)
                     .desired_width(f32::INFINITY)
-                    .desired_rows(12)
+                    .desired_rows(rows)
                     .show(ui);
                 if editor.response.changed() {
                     // changed() also fires on completion application below;
@@ -523,32 +606,7 @@ pub fn draw_programs(ui: &mut Ui, view: &ProgramsView, source: &mut String) -> P
             }
         }
 
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!view.running && !view.selected.is_empty(), egui::Button::new("Build"))
-                .clicked()
-            {
-                output.command = Some(ProgramCommand::Build);
-            }
-            if ui
-                .add_enabled(!view.running && !view.selected.is_empty(), egui::Button::new("Run"))
-                .clicked()
-            {
-                output.command = Some(ProgramCommand::Run);
-            }
-            if ui
-                .add_enabled(view.running, egui::Button::new("Stop"))
-                .clicked()
-            {
-                output.command = Some(ProgramCommand::Stop);
-            }
-        });
-        if view.running {
-            ui.label("Running… (Stop to end)");
-        } else if !view.build_status.is_empty() {
-            ui.weak(&view.build_status);
-        }
+        // (Build/Run/Stop live in the toolbar above the editor.)
     });
 
     output

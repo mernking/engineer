@@ -184,6 +184,8 @@ pub struct ShellFrame<'a> {
     pub timeline: TimelineView,
     pub ik: IkView,
     pub programs: ProgramsView,
+    /// Controller files per robot: (robot name, program-relative paths).
+    pub controllers: Vec<(String, Vec<String>)>,
 }
 
 /// Output from drawing the shell.
@@ -215,6 +217,14 @@ pub struct ShellOutput {
     pub ik_command: Option<IkCommand>,
     pub program_command: Option<ProgramCommand>,
     pub program_source_changed: bool,
+    /// Open this file in a new editor tab.
+    pub program_tab_open: Option<String>,
+    /// Close this editor tab.
+    pub program_tab_close: Option<String>,
+    /// Activate this editor tab.
+    pub program_tab_activate: Option<String>,
+    /// Action requested from the Scene Explorer (robot/controller menus).
+    pub explorer_action: Option<explorer::ExplorerAction>,
 }
 
 /// Mutable UI state that persists across frames.
@@ -226,6 +236,8 @@ pub struct UiState {
     /// Persistent Programs editor buffer + selected file name.
     pub program_source: String,
     pub program_selected: Option<String>,
+    /// Open editor tabs (program-relative paths), in display order.
+    pub program_tabs: Vec<String>,
 }
 
 /// Draw the complete application shell on the given root Ui.
@@ -244,6 +256,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         timeline: timeline_view,
         programs: programs_view,
         ik: ik_view,
+        controllers,
     } = frame;
 
     // Menu bar — top edge.
@@ -290,9 +303,15 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.left_width)
             .size_range(200.0..=600.0)
             .show(root_ui, |ui| {
-                if let Some(picked) = explorer::draw_explorer(ui, project, &selection) {
-                    output.selection_request = Some(picked);
-                }
+                let (picked, action) = explorer::draw_explorer(
+                    ui,
+                    project,
+                    &selection,
+                    &controllers,
+                    programs_view.selected.as_str(),
+                );
+                output.selection_request = picked;
+                output.explorer_action = action;
             });
         ui_state.layout.left_width = inner.response.rect.width();
     }
@@ -331,6 +350,9 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
                         );
                         output.program_command = pout.command;
                         output.program_source_changed = pout.source_changed;
+                        output.program_tab_open = pout.open_tab;
+                        output.program_tab_close = pout.close_tab;
+                        output.program_tab_activate = pout.activate_tab;
                     }
                 }
             });

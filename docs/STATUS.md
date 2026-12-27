@@ -49,8 +49,11 @@ interface, keeping `docs/note.md` as the product specification.
 
 M19 complete (C++ programming: universal motor API, SDK, Programs panel
 with live animation loop, per-URDF control files). M20 complete (C SDK
-over the same transport, C mode in the Programs panel). Next: M21
-(internal AI agent). See `docs/TASKS.md` / `docs/ROADMAP.md`.
+over the same transport, C mode in the Programs panel). Python + Rust
+SDKs complete. Controllers/editor rework complete: user-created
+controllers via Explorer wizard, VSCode-style tabs + toolbar, Lucide
+icons, URDF export. Next: M21 (internal AI agent). See `docs/TASKS.md` /
+`docs/ROADMAP.md`.
 
 ## Next
 

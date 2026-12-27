@@ -109,6 +109,20 @@ UI (`engineer-ui` + desktop):
 - [x] Desktop C-mode generalized: `.py`/`.rs` in the Programs panel,
       build by extension; per-robot control files in all four languages
 
+## Controllers + VSCode-style editor (post-M20) — done
+
+- [x] No auto-created controllers. Right-click a robot in the Explorer:
+      Create controller wizard (C++/C/Python/Rust + file name) linked to
+      that robot, Rename robot, Export robot as URDF, Delete robot;
+      right-click a controller: Open, Open externally, Rename, Delete
+- [x] Controllers live in `programs/controllers/<robot>/` and appear in
+      a Controllers folder in the robot tree; clicking opens an editor tab
+- [x] Editor: VSCode-style tabs (open/close/horizontally scrollable),
+      fill-height editor, Build/Run/Stop/Open-externally toolbar above
+      the editor, Open... menu for loose program files
+- [x] Lucide (ISC) icons in the Explorer — link (links), axis-3d
+      (joints), cpu (controllers); SVGs + license in `assets/icons/`
+
 ## M21 — Internal AI agent (Phase 5a)
 
 - [ ] `engineer-agent` crate: OpenAI-compatible + Anthropic providers (user API key / env var)

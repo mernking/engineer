@@ -23,9 +23,9 @@ use engineer_scene::{
     scene_bounds, spawn_scene_cameras,
 };
 use engineer_ui::{
-    IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction, ProgramCommand, ProgramsView,
-    SelectionView, SettingsAction, SettingsModel, ShellFrame, StatusInfo, TimelineCommand,
-    TimelineView, UiPreferences, UiState, ViewportCommand, ViewportViewState,
+    ExplorerAction, IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction, ProgramCommand,
+    ProgramsView, SelectionView, SettingsAction, SettingsModel, ShellFrame, StatusInfo,
+    TimelineCommand, TimelineView, UiPreferences, UiState, ViewportCommand, ViewportViewState,
     draw_settings as ui_draw_settings, draw_shell,
 };
 
@@ -64,10 +64,38 @@ pub struct AppState {
     pub ui_prefs: UiPreferences,
     /// Live Preferences-dialog model while the dialog is open.
     pub settings_model: Option<SettingsModel>,
-    /// C++ program file names in the programs directory.
+    /// Program-relative paths (`cpp/...`, `controllers/<robot>/...`).
     pub programs_files: Vec<String>,
     pub program_status: String,
     pub program_running: bool,
+    /// Create-controller wizard state (Scene Explorer right-click).
+    pub controller_wizard: Option<ControllerWizard>,
+    /// Rename dialog state (robot or controller).
+    pub prompt_dialog: Option<PromptDialog>,
+}
+
+/// "Create controller" wizard: pick a language + file name for a robot.
+#[derive(Clone, Debug)]
+pub struct ControllerWizard {
+    pub robot: String,
+    pub language: SourceLanguage,
+    pub file_name: String,
+    pub error: Option<String>,
+}
+
+/// Generic text-prompt dialog (rename robot / rename controller).
+#[derive(Clone, Debug)]
+pub struct PromptDialog {
+    pub kind: PromptKind,
+    pub target: String,
+    pub text: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptKind {
+    RenameRobot,
+    RenameController,
 }
 
 /// Events from a running program's runtime thread.
@@ -130,6 +158,8 @@ impl Default for AppState {
             programs_files: Vec::new(),
             program_status: "Not built yet.".to_string(),
             program_running: false,
+            controller_wizard: None,
+            prompt_dialog: None,
         }
     }
 }
@@ -316,6 +346,98 @@ fn programs_dir(state: &AppState) -> PathBuf {
     }
 }
 
+/// Root of the programs tree (`<project>/programs` or `./programs`).
+/// Program-relative paths in UI state are relative to this root:
+/// `cpp/<file>` for examples/loose files, `controllers/<robot>/<file>`
+/// for robot controllers.
+fn programs_root(state: &AppState) -> PathBuf {
+    programs_dir(state)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("programs"))
+}
+
+/// Directory holding every robot's controllers, grouped by robot stem:
+/// `programs/controllers/<robot>/<file>`.
+fn controllers_dir(state: &AppState) -> PathBuf {
+    programs_root(state).join("controllers")
+}
+
+/// Resolve a program-relative path (see [`programs_root`]) to a disk
+/// path. Legacy bare file names are looked up in the `cpp/` directory.
+fn resolve_program_path(state: &AppState, rel: &str) -> PathBuf {
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    if rel.contains('/') {
+        programs_root(state).join(path)
+    } else {
+        programs_dir(state).join(path)
+    }
+}
+
+/// Map a legacy bare file name to its current relative path when that
+/// file is known; otherwise return it unchanged.
+fn normalize_program_rel(files: &[String], rel: &str) -> String {
+    if rel.contains('/') || Path::new(rel).is_absolute() {
+        return rel.to_string();
+    }
+    let candidate = format!("cpp/{rel}");
+    if files.contains(&candidate) {
+        candidate
+    } else {
+        rel.to_string()
+    }
+}
+
+/// Open (or focus) a program file in a new editor tab.
+fn open_program_tab(state: &mut AppState, rel: &str) {
+    let rel = normalize_program_rel(&state.programs_files.clone(), rel);
+    if !state.ui_state.program_tabs.contains(&rel) {
+        state.ui_state.program_tabs.push(rel.clone());
+    }
+    select_program(state, &rel);
+}
+
+/// Make a program file the active editor tab and load its source.
+fn select_program(state: &mut AppState, rel: &str) {
+    state.ui_state.program_selected = Some(rel.to_string());
+    state.ui_state.program_source =
+        std::fs::read_to_string(resolve_program_path(state, rel)).unwrap_or_default();
+}
+
+/// Close an editor tab; focus moves to the last remaining tab (if any).
+fn close_program_tab(state: &mut AppState, rel: &str) {
+    state.ui_state.program_tabs.retain(|t| t != rel);
+    if state.ui_state.program_selected.as_deref() == Some(rel) {
+        match state.ui_state.program_tabs.last().cloned() {
+            Some(next) => select_program(state, &next),
+            None => {
+                state.ui_state.program_selected = None;
+                state.ui_state.program_source.clear();
+            }
+        }
+    }
+}
+
+/// Open a file in the user's external editor (IDE) via the OS handler.
+fn open_externally(path: &Path) -> Result<(), String> {
+    let result = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(path).spawn()
+    } else if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(path).spawn()
+    };
+    result
+        .map(|_| ())
+        .map_err(|e| format!("could not open {}: {e}", path.display()))
+}
+
 const DEMO_PROGRAM: &str = include_str!("../../../examples/programs/demo_arm.cpp");
 const DEMO_C_PROGRAM: &str = include_str!("../../../examples/programs/demo_arm.c");
 const DEMO_PY_PROGRAM: &str = include_str!("../../../examples/programs/demo_arm.py");
@@ -441,12 +563,15 @@ fn sweep_params(joint: &engineer_core::Joint, index: usize) -> (f32, f32, f32, f
 }
 
 #[allow(dead_code)]
-fn robot_stem(robot: &engineer_core::Robot) -> String {
-    robot
-        .name
-        .chars()
+fn stem_of_name(name: &str) -> String {
+    name.chars()
         .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
         .collect()
+}
+
+#[allow(dead_code)]
+fn robot_stem(robot: &engineer_core::Robot) -> String {
+    stem_of_name(&robot.name)
 }
 
 /// C starter control program for one robot (loops, like the C++ one).
@@ -572,41 +697,71 @@ fn refresh_programs(state: &mut AppState) {
     seed_demo(&dir, "demo_arm.c", "engineer-demo-c:v1", DEMO_C_PROGRAM);
     seed_demo(&dir, "demo_arm.py", "engineer-demo-py:v1", DEMO_PY_PROGRAM);
     seed_demo(&dir, "demo_arm.rs", "engineer-demo-rs:v1", DEMO_RS_PROGRAM);
-    let mut files: Vec<String> = std::fs::read_dir(&dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|e| {
-                    let path = e.path();
-                    let ext = path.extension().and_then(|x| x.to_str());
-                    if !matches!(ext, Some("cpp" | "c" | "py" | "rs")) {
-                        return None;
-                    }
-                    path.file_name().map(|n| n.to_string_lossy().into_owned())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // Collect program-relative paths: loose files under cpp/, plus every
+    // robot's controllers under controllers/<robot-stem>/.
+    let mut files: Vec<String> = Vec::new();
+    let collect = |dir_path: &Path, prefix: &str, files: &mut Vec<String>| {
+        if let Ok(entries) = std::fs::read_dir(dir_path) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let ext = path.extension().and_then(|x| x.to_str());
+                if !matches!(ext, Some("cpp" | "c" | "py" | "rs")) {
+                    continue;
+                }
+                if let Some(name) = path.file_name() {
+                    files.push(format!("{prefix}{}", name.to_string_lossy()));
+                }
+            }
+        }
+    };
+    collect(&dir, "cpp/", &mut files);
+    let controllers = controllers_dir(state);
+    if let Ok(stems) = std::fs::read_dir(&controllers) {
+        for stem_entry in stems.flatten() {
+            if !stem_entry.path().is_dir() {
+                continue;
+            }
+            let stem_name = stem_entry.file_name().to_string_lossy().into_owned();
+            collect(&stem_entry.path(), &format!("controllers/{stem_name}/"), &mut files);
+        }
+    }
     files.sort();
-    state.programs_files = files;
+    files.dedup();
+    state.programs_files = files.clone();
 
-    let keep_selection = state
+    // Prune tabs whose files no longer exist; normalize legacy names.
+    let mut tabs: Vec<String> = state
+        .ui_state
+        .program_tabs
+        .iter()
+        .map(|t| normalize_program_rel(&files, t))
+        .filter(|t| files.contains(t))
+        .collect();
+    tabs.dedup();
+    state.ui_state.program_tabs = tabs;
+
+    // Selection: keep the current tab if it still exists, else the last
+    // open tab, else nothing (VSCode-style empty editor, no auto-open).
+    let selected = state
         .ui_state
         .program_selected
         .clone()
-        .filter(|sel| state.programs_files.contains(sel));
-    let selected = keep_selection.or_else(|| state.programs_files.first().cloned());
+        .map(|sel| normalize_program_rel(&files, &sel))
+        .filter(|sel| files.contains(sel))
+        .or_else(|| state.ui_state.program_tabs.last().cloned());
     state.ui_state.program_selected = selected.clone();
     state.ui_state.program_source = selected
         .as_deref()
-        .and_then(|name| std::fs::read_to_string(dir.join(name)).ok())
+        .map(|rel| {
+            std::fs::read_to_string(resolve_program_path(state, rel)).unwrap_or_default()
+        })
         .unwrap_or_default();
 }
 
 /// Save the editor buffer back to the selected program file.
 fn save_current_program(state: &AppState) {
     if let Some(selected) = &state.ui_state.program_selected {
-        let path = programs_dir(state).join(selected);
+        let path = resolve_program_path(state, selected);
         let _ = std::fs::write(&path, &state.ui_state.program_source);
     }
 }
@@ -724,6 +879,7 @@ fn ui_system(
             ik: ik_view_for(&app_state),
             programs: ProgramsView {
                 files: app_state.programs_files.clone(),
+                tabs: app_state.ui_state.program_tabs.clone(),
                 selected: app_state
                     .ui_state
                     .program_selected
@@ -742,6 +898,23 @@ fn ui_system(
                     })
                     .collect(),
             },
+            // Controllers grouped by robot for the Explorer tree.
+            controllers: app_state
+                .project
+                .robots
+                .iter()
+                .map(|robot| {
+                    let stem = stem_of_name(&robot.name);
+                    let prefix = format!("controllers/{stem}/");
+                    let files = app_state
+                        .programs_files
+                        .iter()
+                        .filter(|f| f.starts_with(&prefix))
+                        .cloned()
+                        .collect();
+                    (robot.name.clone(), files)
+                })
+                .collect(),
         };
         draw_shell(&mut root_ui, &mut app_state.ui_state, frame)
     };
@@ -832,10 +1005,15 @@ fn ui_system(
     }
     match &output.program_command {
         Some(ProgramCommand::Open(name)) => {
-            app_state.ui_state.program_selected = Some(name.clone());
-            let path = programs_dir(&app_state).join(name);
-            app_state.ui_state.program_source =
-                std::fs::read_to_string(&path).unwrap_or_default();
+            open_program_tab(&mut app_state, name);
+        }
+        Some(ProgramCommand::OpenExternal) => {
+            if let Some(selected) = app_state.ui_state.program_selected.clone() {
+                let path = resolve_program_path(&app_state, &selected);
+                if let Err(e) = open_externally(&path) {
+                    app_state.log(LogLevel::Error, e);
+                }
+            }
         }
         Some(ProgramCommand::Build) => start_build(&mut app_state, &mut build_job, false),
         Some(ProgramCommand::Run) => start_build(&mut app_state, &mut build_job, true),
@@ -845,6 +1023,28 @@ fn ui_system(
             }
         }
         None => {}
+    }
+
+    // Editor tab operations (open/activate/close).
+    if let Some(rel) = output.program_tab_open.clone() {
+        open_program_tab(&mut app_state, &rel);
+    }
+    if let Some(rel) = output.program_tab_activate.clone() {
+        open_program_tab(&mut app_state, &rel);
+    }
+    if let Some(rel) = output.program_tab_close.clone() {
+        close_program_tab(&mut app_state, &rel);
+    }
+
+    // Scene Explorer robot/controller context-menu actions.
+    if let Some(action) = output.explorer_action.clone() {
+        apply_explorer_action(
+            &mut app_state,
+            &mut scene_robots,
+            &mut joint_values_res,
+            &mut selection_res,
+            action,
+        );
     }
 
     // Alt+drag moves the IK target on the view plane; releasing solves.
@@ -914,6 +1114,14 @@ fn ui_system(
 
     if app_state.settings_open {
         draw_settings_window(ctx, &mut app_state, &mut viewport_settings, &mut scene_robots);
+        draw_controller_wizard(ctx, &mut app_state);
+        draw_prompt_dialog(
+            ctx,
+            &mut app_state,
+            &mut scene_robots,
+            &mut joint_values_res,
+            &mut selection_res,
+        );
     }
 }
 
@@ -1109,6 +1317,490 @@ fn do_import_urdf(
 }
 
 /// Build the Preferences-dialog model from current state.
+/// Execute a Scene Explorer context-menu action.
+fn apply_explorer_action(
+    app_state: &mut AppState,
+    scene_robots: &mut SceneRobots,
+    values: &mut JointValues,
+    selection: &mut SceneSelection,
+    action: ExplorerAction,
+) {
+    match action {
+        ExplorerAction::CreateController(robot) => {
+            app_state.controller_wizard = Some(wizard_for_robot(&robot));
+        }
+        ExplorerAction::RenameRobot(robot) => {
+            app_state.prompt_dialog = Some(PromptDialog {
+                kind: PromptKind::RenameRobot,
+                target: robot.clone(),
+                text: robot,
+                error: None,
+            });
+        }
+        ExplorerAction::DeleteRobot(robot) => {
+            delete_robot_from_project(app_state, scene_robots, values, selection, &robot);
+        }
+        ExplorerAction::ExportRobot(robot) => {
+            export_robot_action(app_state, &robot);
+        }
+        ExplorerAction::OpenController(rel) => {
+            open_program_tab(app_state, &rel);
+        }
+        ExplorerAction::OpenControllerExternal(rel) => {
+            let path = resolve_program_path(app_state, &rel);
+            if let Err(e) = open_externally(&path) {
+                app_state.log(LogLevel::Error, e);
+            }
+        }
+        ExplorerAction::RenameController(rel) => {
+            let text = Path::new(&rel)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| rel.clone());
+            app_state.prompt_dialog = Some(PromptDialog {
+                kind: PromptKind::RenameController,
+                target: rel,
+                text,
+                error: None,
+            });
+        }
+        ExplorerAction::DeleteController(rel) => {
+            delete_controller_file(app_state, &rel);
+        }
+    }
+}
+
+fn wizard_for_robot(robot_name: &str) -> ControllerWizard {
+    let stem = stem_of_name(robot_name);
+    ControllerWizard {
+        robot: robot_name.to_string(),
+        language: SourceLanguage::Cpp,
+        file_name: format!("{stem}.cpp"),
+        error: None,
+    }
+}
+
+/// Validate/normalize a controller file name for `language`: no path
+/// separators, letters/digits/`_`/`-`, extension forced to the language's.
+fn sanitize_controller_name(name: &str, language: SourceLanguage) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        return Err("File name must not contain path separators.".to_string());
+    }
+    let stem_part = trimmed
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(trimmed);
+    if stem_part.is_empty() {
+        return Err("File name is empty.".to_string());
+    }
+    if !stem_part
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("Use letters, numbers, '_' or '-' in the file name.".to_string());
+    }
+    Ok(format!("{stem_part}.{}", language.extension()))
+}
+
+/// Create a controller file for a robot from its language template.
+/// Returns the program-relative path of the new file.
+fn create_controller_file(
+    state: &mut AppState,
+    robot_name: &str,
+    language: SourceLanguage,
+    file_name: &str,
+) -> Result<String, String> {
+    let robot = state
+        .project
+        .robots
+        .iter()
+        .find(|r| r.name == robot_name)
+        .cloned()
+        .ok_or_else(|| format!("Robot '{robot_name}' no longer exists."))?;
+    let clean = sanitize_controller_name(file_name, language)?;
+    let stem = stem_of_name(&robot.name);
+    let rel = format!("controllers/{stem}/{clean}");
+    let path = resolve_program_path(state, &rel);
+    if path.exists() {
+        return Err(format!("A controller named '{clean}' already exists for this robot."));
+    }
+    let content = match language {
+        SourceLanguage::Cpp => control_file_for_robot(&robot),
+        SourceLanguage::C => control_c_for_robot(&robot),
+        SourceLanguage::Python => control_py_for_robot(&robot),
+        SourceLanguage::Rust => control_rs_for_robot(&robot),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create controllers folder: {e}"))?;
+    }
+    std::fs::write(&path, content)
+        .map_err(|e| format!("Could not write controller file: {e}"))?;
+    Ok(rel)
+}
+
+/// Delete a controller file, close its tab if open, refresh the list.
+fn delete_controller_file(state: &mut AppState, rel: &str) {
+    let path = resolve_program_path(state, rel);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {
+            close_program_tab(state, rel);
+            refresh_programs(state);
+            state.log(LogLevel::Info, format!("Deleted controller '{rel}'."));
+        }
+        Err(e) => state.log(
+            LogLevel::Error,
+            format!("Could not delete controller '{rel}': {e}"),
+        ),
+    }
+}
+
+/// Rename a controller file (same folder, extension forced to its
+/// language). Returns the new program-relative path.
+fn rename_controller_file(
+    state: &mut AppState,
+    rel: &str,
+    new_name: &str,
+) -> Result<String, String> {
+    let language = match Path::new(rel).extension().and_then(|x| x.to_str()) {
+        Some("c") => SourceLanguage::C,
+        Some("py") => SourceLanguage::Python,
+        Some("rs") => SourceLanguage::Rust,
+        _ => SourceLanguage::Cpp,
+    };
+    let clean = sanitize_controller_name(new_name, language)?;
+    let dir_rel = Path::new(rel)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let new_rel = if dir_rel.is_empty() {
+        clean.clone()
+    } else {
+        format!("{dir_rel}/{clean}")
+    };
+    if new_rel == rel {
+        return Ok(rel.to_string());
+    }
+    let new_path = resolve_program_path(state, &new_rel);
+    if new_path.exists() {
+        return Err(format!("A controller named '{clean}' already exists."));
+    }
+    std::fs::rename(resolve_program_path(state, rel), &new_path)
+        .map_err(|e| format!("Could not rename controller: {e}"))?;
+    for tab in &mut state.ui_state.program_tabs {
+        if tab == rel {
+            *tab = new_rel.clone();
+        }
+    }
+    if state.ui_state.program_selected.as_deref() == Some(rel) {
+        state.ui_state.program_selected = Some(new_rel.clone());
+    }
+    Ok(new_rel)
+}
+
+/// Rename a robot everywhere it matters: project, joint-value keys,
+/// scene selection, controllers folder on disk, and open tab paths.
+fn rename_robot_in_project(
+    state: &mut AppState,
+    scene_robots: &mut SceneRobots,
+    values: &mut JointValues,
+    selection: &mut SceneSelection,
+    old_name: &str,
+    new_name_raw: &str,
+) -> Result<(), String> {
+    let new_name = new_name_raw.trim();
+    if new_name.is_empty() {
+        return Err("Robot name is empty.".to_string());
+    }
+    if new_name == old_name {
+        return Ok(());
+    }
+    if state.project.robots.iter().any(|r| r.name == new_name) {
+        return Err(format!("Another robot is already named '{new_name}'."));
+    }
+    let Some(robot) = state.project.robots.iter_mut().find(|r| r.name == old_name) else {
+        return Err(format!("Robot '{old_name}' no longer exists."));
+    };
+    robot.name = new_name.to_string();
+
+    let old_stem = stem_of_name(old_name);
+    let new_stem = stem_of_name(new_name);
+    if old_stem != new_stem {
+        let old_dir = controllers_dir(state).join(&old_stem);
+        let new_dir = controllers_dir(state).join(&new_stem);
+        if old_dir.exists() && !new_dir.exists() {
+            let _ = std::fs::create_dir_all(controllers_dir(state));
+            let _ = std::fs::rename(&old_dir, &new_dir);
+        }
+        let old_prefix = format!("controllers/{old_stem}/");
+        let new_prefix = format!("controllers/{new_stem}/");
+        for tab in &mut state.ui_state.program_tabs {
+            if let Some(rest) = tab.strip_prefix(&old_prefix) {
+                *tab = format!("{new_prefix}{rest}");
+            }
+        }
+        if let Some(selected) = &mut state.ui_state.program_selected {
+            if let Some(rest) = selected.strip_prefix(&old_prefix).map(|s| s.to_string()) {
+                *selected = format!("{new_prefix}{rest}");
+            }
+        }
+    }
+
+    let old_prefix = format!("{old_name}/");
+    let new_prefix = format!("{new_name}/");
+    let remapped: HashMap<String, f32> = values
+        .0
+        .iter()
+        .map(|(k, v)| {
+            if let Some(rest) = k.strip_prefix(&old_prefix) {
+                (format!("{new_prefix}{rest}"), *v)
+            } else {
+                (k.clone(), *v)
+            }
+        })
+        .collect();
+    values.0 = remapped;
+
+    if selection.robot.as_deref() == Some(old_name) {
+        selection.robot = Some(new_name.to_string());
+    }
+    state.dirty = true;
+    refresh_scene(state, scene_robots, values);
+    refresh_programs(state);
+    Ok(())
+}
+
+/// Delete a robot, its controllers folder, its joint values, and any
+/// open editor tabs pointing at its controllers.
+fn delete_robot_from_project(
+    state: &mut AppState,
+    scene_robots: &mut SceneRobots,
+    values: &mut JointValues,
+    selection: &mut SceneSelection,
+    name: &str,
+) {
+    let Some(pos) = state.project.robots.iter().position(|r| r.name == name) else {
+        return;
+    };
+    let robot = state.project.robots.remove(pos);
+    let stem = stem_of_name(&robot.name);
+    let robot_dir = controllers_dir(state).join(&stem);
+    if robot_dir.exists() {
+        let _ = std::fs::remove_dir_all(&robot_dir);
+    }
+    values.0.retain(|k, _| !k.starts_with(&format!("{name}/")));
+    if selection.robot.as_deref() == Some(name) {
+        selection.clear();
+    }
+    let prefix = format!("controllers/{stem}/");
+    let closing: Vec<String> = state
+        .ui_state
+        .program_tabs
+        .iter()
+        .filter(|t| t.starts_with(&prefix))
+        .cloned()
+        .collect();
+    for rel in &closing {
+        close_program_tab(state, rel);
+    }
+    state.dirty = true;
+    refresh_scene(state, scene_robots, values);
+    refresh_programs(state);
+    state.log(
+        LogLevel::Warning,
+        format!("Deleted robot '{name}' and its controllers."),
+    );
+}
+
+/// Export a robot as a URDF file via a save dialog.
+fn export_robot_action(state: &mut AppState, robot_name: &str) {
+    let Some(robot) = state
+        .project
+        .robots
+        .iter()
+        .find(|r| r.name == robot_name)
+        .cloned()
+    else {
+        state.log(LogLevel::Error, format!("Robot '{robot_name}' not found to export."));
+        return;
+    };
+    let stem = stem_of_name(&robot.name);
+    let picked = rfd::FileDialog::new()
+        .set_file_name(format!("{stem}.urdf"))
+        .add_filter("URDF robot", &["urdf"])
+        .save_file();
+    let Some(path) = picked else {
+        state.log(LogLevel::Info, "Export cancelled.");
+        return;
+    };
+    let xml = engineer_core::export_robot_urdf(&robot);
+    match std::fs::write(&path, xml) {
+        Ok(()) => state.log(
+            LogLevel::Info,
+            format!("Exported robot '{robot_name}' to {}.", path.display()),
+        ),
+        Err(e) => state.log(
+            LogLevel::Error,
+            format!("Could not export robot '{robot_name}': {e}"),
+        ),
+    }
+}
+
+/// Draw the Create Controller wizard (language + file name), if open.
+fn draw_controller_wizard(ctx: &egui::Context, app_state: &mut AppState) {
+    let Some(mut wizard) = app_state.controller_wizard.take() else {
+        return;
+    };
+    let mut keep_open = true;
+    let mut create_requested = false;
+
+    egui::Window::new("Create controller")
+        .id(egui::Id::new("create_controller_wizard"))
+        .resizable(false)
+        .default_width(360.0)
+        .show(ctx, |ui| {
+            ui.label(format!("Robot: {}", wizard.robot));
+            ui.add_space(4.0);
+            ui.weak("Programming language:");
+            for (language, label) in [
+                (SourceLanguage::Cpp, "C++"),
+                (SourceLanguage::C, "C"),
+                (SourceLanguage::Python, "Python"),
+                (SourceLanguage::Rust, "Rust"),
+            ] {
+                if ui.selectable_label(wizard.language == language, label).clicked() {
+                    wizard.language = language;
+                    wizard.file_name =
+                        format!("{}.{}", stem_of_name(&wizard.robot), language.extension());
+                    wizard.error = None;
+                }
+            }
+            ui.add_space(4.0);
+            ui.label("File name:");
+            ui.add(egui::TextEdit::singleline(&mut wizard.file_name).desired_width(280.0));
+            ui.weak("Saved under programs/controllers/<robot>/ and opened in a new editor tab.");
+            if let Some(error) = &wizard.error {
+                ui.colored_label(ui.visuals().warn_fg_color, error);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Create").clicked() {
+                    create_requested = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    keep_open = false;
+                }
+            });
+        });
+
+    if create_requested {
+        match create_controller_file(app_state, &wizard.robot, wizard.language, &wizard.file_name) {
+            Ok(rel) => {
+                keep_open = false;
+                refresh_programs(app_state);
+                open_program_tab(app_state, &rel);
+                app_state.log(
+                    LogLevel::Info,
+                    format!("Created controller '{rel}' for robot '{}'.", wizard.robot),
+                );
+            }
+            Err(e) => wizard.error = Some(e),
+        }
+    }
+    if keep_open {
+        app_state.controller_wizard = Some(wizard);
+    }
+}
+
+/// Draw the rename prompt dialog (robot or controller), if open.
+fn draw_prompt_dialog(
+    ctx: &egui::Context,
+    app_state: &mut AppState,
+    scene_robots: &mut SceneRobots,
+    values: &mut JointValues,
+    selection: &mut SceneSelection,
+) {
+    let Some(mut dialog) = app_state.prompt_dialog.take() else {
+        return;
+    };
+    let mut keep_open = true;
+    let mut save_requested = false;
+    let title = match dialog.kind {
+        PromptKind::RenameRobot => "Rename robot",
+        PromptKind::RenameController => "Rename controller",
+    };
+
+    egui::Window::new(title)
+        .id(egui::Id::new("rename_prompt"))
+        .resizable(false)
+        .default_width(320.0)
+        .show(ctx, |ui| {
+            ui.label(match dialog.kind {
+                PromptKind::RenameRobot => "New robot name:",
+                PromptKind::RenameController => "New file name:",
+            });
+            let response =
+                ui.add(egui::TextEdit::singleline(&mut dialog.text).desired_width(260.0));
+            if response.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                save_requested = true;
+            }
+            if let Some(error) = &dialog.error {
+                ui.colored_label(ui.visuals().warn_fg_color, error);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    save_requested = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    keep_open = false;
+                }
+            });
+        });
+
+    if save_requested {
+        let result = match dialog.kind {
+            PromptKind::RenameRobot => rename_robot_in_project(
+                app_state,
+                scene_robots,
+                values,
+                selection,
+                &dialog.target,
+                &dialog.text,
+            )
+            .map(|()| {
+                app_state.log(
+                    LogLevel::Info,
+                    format!("Renamed robot '{}' to '{}'.", dialog.target, dialog.text.trim()),
+                );
+            }),
+            PromptKind::RenameController => rename_controller_file(
+                app_state,
+                &dialog.target,
+                &dialog.text,
+            )
+            .map(|new_rel| {
+                refresh_programs(app_state);
+                select_program(app_state, &new_rel);
+                app_state.log(
+                    LogLevel::Info,
+                    format!("Renamed controller to '{new_rel}'."),
+                );
+            }),
+        };
+        match result {
+            Ok(()) => keep_open = false,
+            Err(e) => dialog.error = Some(e),
+        }
+    }
+    if keep_open {
+        app_state.prompt_dialog = Some(dialog);
+    }
+}
+
 fn build_settings_model(state: &AppState) -> SettingsModel {
     let (mode, accent_hex, intensity) = effective_appearance(state);
     SettingsModel {
@@ -1365,7 +2057,7 @@ fn start_build(app_state: &mut AppState, build_job: &mut BuildJob, run_after: bo
         return;
     };
     let dir = programs_dir(app_state);
-    let source = dir.join(&selected);
+    let source = resolve_program_path(app_state, &selected);
     let out_dir = dir.join("build");
     // Language + SDK include dir follow the file extension.
     let (language, sdk_subdir) =
@@ -1962,6 +2654,91 @@ mod tests {
             assert!(built.success, "{file_name}: diagnostics: {}", built.diagnostics);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_controller_writes_template_and_rejects_duplicates() {
+        let dir = std::env::temp_dir().join("engineer-wizard-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = AppState::default();
+        state.project_path = Some(dir.join("project.json"));
+        let urdf = sample_robot_path().expect("sample_arm.urdf exists");
+        import_urdf_into(&mut state, &urdf).expect("sample imports");
+
+        let rel = create_controller_file(&mut state, "sample_arm", SourceLanguage::Python, "my_ctrl")
+            .expect("creates");
+        assert_eq!(rel, "controllers/sample_arm/my_ctrl.py");
+        let content =
+            std::fs::read_to_string(resolve_program_path(&state, &rel)).expect("reads back");
+        assert!(content.contains(GENERATED_PY_MARKER), "{content}");
+        assert!(content.contains("\"shoulder_yaw\""), "{content}");
+
+        let dup = create_controller_file(&mut state, "sample_arm", SourceLanguage::Python, "my_ctrl.py");
+        assert!(dup.unwrap_err().contains("already exists"));
+
+        let bad = create_controller_file(&mut state, "sample_arm", SourceLanguage::Rust, "../evil");
+        assert!(bad.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_robot_moves_controllers_dir_values_and_tabs() {
+        let dir = std::env::temp_dir().join("engineer-rename-robot-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = AppState::default();
+        state.project_path = Some(dir.join("project.json"));
+        let urdf = sample_robot_path().expect("sample_arm.urdf exists");
+        import_urdf_into(&mut state, &urdf).expect("sample imports");
+        let rel = create_controller_file(&mut state, "sample_arm", SourceLanguage::Cpp, "ctrl")
+            .expect("creates");
+        refresh_programs(&mut state);
+        open_program_tab(&mut state, &rel);
+
+        let mut scene = SceneRobots::default();
+        let mut values = JointValues::default();
+        values.seed_robot(&state.project.robots[0]);
+        let mut selection = SceneSelection::default();
+        selection.robot = Some("sample_arm".to_string());
+
+        rename_robot_in_project(
+            &mut state,
+            &mut scene,
+            &mut values,
+            &mut selection,
+            "sample_arm",
+            "arm_mk2",
+        )
+        .expect("renames");
+
+        assert_eq!(state.project.robots[0].name, "arm_mk2");
+        assert!(resolve_program_path(&state, "controllers/arm_mk2/ctrl.cpp").exists());
+        assert_eq!(
+            state.ui_state.program_tabs,
+            vec!["controllers/arm_mk2/ctrl.cpp".to_string()]
+        );
+        assert!(values.0.keys().all(|k| k.starts_with("arm_mk2/")), "{:?}", values.0.keys().collect::<Vec<_>>());
+        assert_eq!(selection.robot.as_deref(), Some("arm_mk2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_program_path_handles_legacy_and_relative_paths() {
+        let mut state = AppState::default();
+        state.project_path = Some(PathBuf::from("/tmp/engineer-proj/project.json"));
+        assert_eq!(
+            resolve_program_path(&state, "demo_arm.cpp"),
+            PathBuf::from("/tmp/engineer-proj/programs/cpp/demo_arm.cpp")
+        );
+        assert_eq!(
+            resolve_program_path(&state, "controllers/sample_arm/x.py"),
+            PathBuf::from("/tmp/engineer-proj/programs/controllers/sample_arm/x.py")
+        );
+        assert_eq!(
+            normalize_program_rel(&["cpp/demo_arm.cpp".to_string()], "demo_arm.cpp"),
+            "cpp/demo_arm.cpp"
+        );
     }
 
     #[test]
