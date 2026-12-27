@@ -23,7 +23,7 @@
 
 ## What is Engineer?
 
-Engineer is a cross-platform, extensible **robotics simulation studio** built from scratch in Rust — not a fork of an existing simulator. It combines a Bevy-powered 3D viewport with an egui desktop interface, a shared simulation core, compiled robot programming (C++ first, C second), and — on the roadmap — an internal AI agent, CLI/MCP interfaces, and physics powered by **MuJoCo** (robots/humanoids) and **Project Chrono** (gears, powertrains, tracked vehicles), coupled in lockstep with real MCU firmware.
+Engineer is a cross-platform, extensible **robotics simulation studio** built from scratch in Rust — not a fork of an existing simulator. It combines a Bevy-powered 3D viewport with an egui desktop interface, a shared simulation core, compiled robot programming (C++, C, Python, and Rust — one motor protocol), and — on the roadmap — an internal AI agent, CLI/MCP interfaces, and physics powered by **MuJoCo** (robots/humanoids) and **Project Chrono** (gears, powertrains, tracked vehicles), coupled in lockstep with real MCU firmware.
 
 The interface follows a strict visual system: a monochrome foundation with a single user-configurable accent color, semantic design tokens, and status that never relies on color alone.
 

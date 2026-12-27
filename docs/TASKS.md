@@ -102,6 +102,13 @@ UI (`engineer-ui` + desktop):
 - [x] `sdk/c/engineer.h` over the same transport
 - [x] Editor/compiler C mode, examples, tests
 
+## Programming languages — Python + Rust (M19/M20 follow-up) — done
+
+- [x] `sdk/python/engineer.py` + `sdk/rust/engineer.rs` over the same transport
+- [x] `demo_arm.py` / `demo_arm.rs` looping examples + compile/run tests
+- [x] Desktop C-mode generalized: `.py`/`.rs` in the Programs panel,
+      build by extension; per-robot control files in all four languages
+
 ## M21 — Internal AI agent (Phase 5a)
 
 - [ ] `engineer-agent` crate: OpenAI-compatible + Anthropic providers (user API key / env var)

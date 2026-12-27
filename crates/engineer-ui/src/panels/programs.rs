@@ -77,6 +77,14 @@ const KEYWORDS: &[&str] = &[
     "protected", "public", "return", "short", "signed", "sizeof", "static", "static_cast",
     "struct", "switch", "template", "this", "throw", "true", "try", "typedef", "typeid",
     "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "while",
+    // Python keywords.
+    "def", "elif", "lambda", "pass", "raise", "except", "finally", "with", "as", "from",
+    "import", "global", "nonlocal", "assert", "del", "yield", "async", "await", "is", "in",
+    "not", "and", "or", "True", "False", "None",
+    // Rust keywords/types.
+    "fn", "let", "mut", "pub", "impl", "match", "loop", "move", "ref", "super", "crate", "mod",
+    "where", "dyn", "trait", "unsafe", "Some", "Ok", "Err", "Vec", "String", "Option",
+    "Result",
     // SDK types read as keywords while editing robot programs.
     "Simulation", "MotorState",
 ];

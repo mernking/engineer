@@ -79,6 +79,16 @@ and runs goes through this path.
 - Editor/compiler switch to C (`clang`/`gcc`), `programs/c/` examples.
 - Tests: C example compiles and drives a joint through the fake runtime.
 
+## Programming languages — Python + Rust (M19/M20 follow-up, done)
+
+Same JSON-lines transport, four SDKs (`sdk/cpp`, `sdk/c`, `sdk/python`,
+`sdk/rust`), looping `demo_arm` in each, and a generated per-robot
+control file in every language (`<robot>.cpp/.c/.py/.rs`). Python builds
+via `py_compile` + shebang copy (SDK module copied beside the program);
+Rust builds compile `sdk/rust/engineer.rs` to an rlib and link with
+`--extern` (no Cargo). Compiler overrides: `ENGINEER_PYTHON`,
+`ENGINEER_RUSTC`.
+
 ## M21 — Internal AI agent (Phase 5, first half)
 
 The agent the user talks to in natural language ("bring the sample arm
