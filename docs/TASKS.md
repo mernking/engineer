@@ -97,10 +97,10 @@ UI (`engineer-ui` + desktop):
 - [x] Per-URDF control file: every imported robot gets
       `programs/cpp/<robot>.cpp` sweeping its own joints within limits
 
-## M20 — C programming environment (Phase 4)
+## M20 — C programming environment (Phase 4) — done
 
-- [ ] `sdk/c/engineer.h` over the same transport
-- [ ] Editor/compiler C mode, examples, tests
+- [x] `sdk/c/engineer.h` over the same transport
+- [x] Editor/compiler C mode, examples, tests
 
 ## M21 — Internal AI agent (Phase 5a)
 

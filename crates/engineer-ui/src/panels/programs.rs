@@ -230,10 +230,26 @@ fn highlight_job(text: &str, font_id: FontId, palette: Palette) -> LayoutJob {
 // Word completion
 // ---------------------------------------------------------------------------
 
-/// SDK method/type names offered by completion, in priority order.
+/// SDK names offered by completion, in priority order (C++ methods and
+/// the equivalent C free functions over the same transport).
 pub const SDK_WORDS: &[&str] = &[
     "Simulation",
     "MotorState",
+    "engineer_sim",
+    "engineer_sim_new",
+    "engineer_sim_free",
+    "engineer_set_joint",
+    "engineer_get_joint",
+    "engineer_set_motor_mode",
+    "engineer_set_velocity",
+    "engineer_set_torque",
+    "engineer_set_motor_enabled",
+    "engineer_get_motor",
+    "engineer_list_joint_names",
+    "engineer_get_time",
+    "engineer_sleep_ms",
+    "engineer_last_error",
+    "engineer_log",
     "set_joint",
     "get_joint",
     "set_motor_mode",
@@ -376,7 +392,7 @@ pub fn draw_programs(ui: &mut Ui, view: &ProgramsView, source: &mut String) -> P
     let cache_id = Id::new("program_completion_cache");
 
     ui.vertical(|ui| {
-        ui.heading("Programs (C++)");
+        ui.heading("Programs");
         ui.separator();
 
         if view.files.is_empty() {

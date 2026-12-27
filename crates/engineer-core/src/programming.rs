@@ -133,14 +133,20 @@ pub fn build_program(
     let exe_name = if cfg!(windows) { format!("{stem}.exe") } else { stem };
     let output_path = output_dir.join(exe_name);
 
-    let output = Command::new(&compiler)
+    let mut command = Command::new(&compiler);
+    command
         .arg(language.std_flag())
         .arg("-O2")
         .arg(format!("-I{}", include_dir.display()))
         .arg(source)
         .arg("-o")
-        .arg(&output_path)
-        .output();
+        .arg(&output_path);
+    // Math library for sin/cos in animation loops (glibc libm; not on
+    // Windows MSVC-style toolchains).
+    if !cfg!(windows) {
+        command.arg("-lm");
+    }
+    let output = command.output();
 
     match output {
         Ok(out) => {
@@ -537,24 +543,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sdk_example_compiles_and_runs_against_the_runtime() {
+    /// Build and run a looping demo program against the host runtime for
+    /// a bounded number of protocol lines, then kill it (like Stop).
+    /// Returns (joint values, log lines).
+    fn run_looping_demo(
+        language: SourceLanguage,
+        source_rel: &str,
+        include_rel: &str,
+    ) -> (std::collections::HashMap<String, f32>, Vec<String>) {
         use std::io::{BufRead, BufReader, Write};
         use std::process::{Command, Stdio};
 
-        if find_compiler(SourceLanguage::Cpp).is_none() {
-            return;
-        }
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let include_dir = root.join("sdk/cpp");
-        let source = root.join("examples/programs/demo_arm.cpp");
-        let out_dir = std::env::temp_dir().join("engineer-sdk-test");
+        let include_dir = root.join(include_rel);
+        let source = root.join(source_rel);
+        let out_dir =
+            std::env::temp_dir().join(format!("engineer-sdk-test-{}", language.extension()));
 
-        let built = build_program(SourceLanguage::Cpp, &source, &out_dir, &include_dir);
+        let built = build_program(language, &source, &out_dir, &include_dir);
         assert!(built.success, "build diagnostics: {}", built.diagnostics);
         let exe = built.output_path.expect("built binary");
 
-        // Host runtime over the sample arm, wired to the child's pipes.
         let urdf = root.join("examples/robots/sample_arm.urdf");
         let report = crate::urdf::import_file(&urdf).expect("sample arm imports");
         let mut runtime = Runtime::new(vec![report.robot]);
@@ -567,8 +576,6 @@ mod tests {
         let mut stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
 
-        // The demo loops forever (animation), so drive it for a bounded
-        // number of protocol lines, then kill it like the Stop button.
         let mut lines_seen = 0usize;
         for line in stdout.lines() {
             let line = line.expect("child stdout line");
@@ -587,14 +594,35 @@ mod tests {
         let _ = child.wait().expect("wait for demo");
 
         let values = runtime.joint_values();
-        let moved = values
-            .values()
-            .filter(|v| v.abs() > 0.05)
-            .count();
-        assert!(moved >= 2, "demo loop should move joints, got {values:?}");
         let logs = runtime.take_logs();
-        assert!(logs.iter().any(|l| l.contains("found")), "{logs:?}");
         let _ = std::fs::remove_dir_all(&out_dir);
+        (values, logs)
+    }
+
+    fn assert_demo_animates(values: &std::collections::HashMap<String, f32>, logs: &[String]) {
+        let moved = values.values().filter(|v| v.abs() > 0.05).count();
+        assert!(moved >= 2, "demo loop should move joints, got {values:?}");
+        assert!(logs.iter().any(|l| l.contains("found")), "{logs:?}");
+    }
+
+    #[test]
+    fn sdk_example_compiles_and_runs_against_the_runtime() {
+        if find_compiler(SourceLanguage::Cpp).is_none() {
+            return;
+        }
+        let (values, logs) =
+            run_looping_demo(SourceLanguage::Cpp, "examples/programs/demo_arm.cpp", "sdk/cpp");
+        assert_demo_animates(&values, &logs);
+    }
+
+    #[test]
+    fn c_sdk_example_compiles_and_runs_against_the_runtime() {
+        if find_compiler(SourceLanguage::C).is_none() {
+            return;
+        }
+        let (values, logs) =
+            run_looping_demo(SourceLanguage::C, "examples/programs/demo_arm.c", "sdk/c");
+        assert_demo_animates(&values, &logs);
     }
 
     #[test]

@@ -48,8 +48,9 @@ interface, keeping `docs/note.md` as the product specification.
 ## In progress
 
 M19 complete (C++ programming: universal motor API, SDK, Programs panel
-with live animation loop, per-URDF control files). Next: M20 (C SDK),
-then M21 (internal AI agent). See `docs/TASKS.md` / `docs/ROADMAP.md`.
+with live animation loop, per-URDF control files). M20 complete (C SDK
+over the same transport, C mode in the Programs panel). Next: M21
+(internal AI agent). See `docs/TASKS.md` / `docs/ROADMAP.md`.
 
 ## Next
 

@@ -317,6 +317,7 @@ fn programs_dir(state: &AppState) -> PathBuf {
 }
 
 const DEMO_PROGRAM: &str = include_str!("../../../examples/programs/demo_arm.cpp");
+const DEMO_C_PROGRAM: &str = include_str!("../../../examples/programs/demo_arm.c");
 
 const GENERATED_MARKER: &str = "engineer-generated:v2";
 
@@ -440,13 +441,22 @@ fn refresh_programs(state: &mut AppState) {
     if demo_stale {
         let _ = std::fs::write(&demo, DEMO_PROGRAM);
     }
+    // Same seeding for the C demo.
+    let demo_c = dir.join("demo_arm.c");
+    let demo_c_stale = std::fs::read_to_string(&demo_c)
+        .map(|c| !c.contains("engineer-demo-c:v1"))
+        .unwrap_or(true);
+    if demo_c_stale {
+        let _ = std::fs::write(&demo_c, DEMO_C_PROGRAM);
+    }
     let mut files: Vec<String> = std::fs::read_dir(&dir)
         .map(|entries| {
             entries
                 .flatten()
                 .filter_map(|e| {
                     let path = e.path();
-                    if path.extension().and_then(|x| x.to_str()) != Some("cpp") {
+                    let ext = path.extension().and_then(|x| x.to_str());
+                    if ext != Some("cpp") && ext != Some("c") {
                         return None;
                     }
                     path.file_name().map(|n| n.to_string_lossy().into_owned())
@@ -1238,10 +1248,16 @@ fn start_build(app_state: &mut AppState, build_job: &mut BuildJob, run_after: bo
     let dir = programs_dir(app_state);
     let source = dir.join(&selected);
     let out_dir = dir.join("build");
-    let include_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sdk/cpp");
+    // Language + SDK include dir follow the file extension (.c vs .cpp).
+    let (language, sdk_subdir) =
+        match source.extension().and_then(|x| x.to_str()) {
+            Some("c") => (SourceLanguage::C, "sdk/c"),
+            _ => (SourceLanguage::Cpp, "sdk/cpp"),
+        };
+    let include_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../").join(sdk_subdir);
     let (tx, rx) = std::sync::mpsc::channel::<BuildOutcome>();
     std::thread::spawn(move || {
-        let outcome = build_program(SourceLanguage::Cpp, &source, &out_dir, &include_dir);
+        let outcome = build_program(language, &source, &out_dir, &include_dir);
         let _ = tx.send(outcome);
     });
     build_job.rx = Some(Mutex::new(rx));
