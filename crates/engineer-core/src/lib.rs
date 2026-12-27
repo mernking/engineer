@@ -35,4 +35,7 @@ pub use theme::{
     ThemeTokens, resolve_mode,
 };
 pub use timeline::{Keyframe, Timeline};
-pub use urdf::{ImportError, ImportReport, import_file as import_urdf_file, import_str as import_urdf_str};
+pub use urdf::{
+    ImportError, ImportReport, export_robot_urdf, import_file as import_urdf_file,
+    import_str as import_urdf_str,
+};
