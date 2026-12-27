@@ -598,6 +598,16 @@ fn ui_system(
                     .unwrap_or_default(),
                 build_status: app_state.program_status.clone(),
                 running: app_state.program_running,
+                // Completion vocabulary: every robot and joint name.
+                words: app_state
+                    .project
+                    .robots
+                    .iter()
+                    .flat_map(|robot| {
+                        std::iter::once(robot.name.clone())
+                            .chain(robot.joints.iter().map(|j| j.name.clone()))
+                    })
+                    .collect(),
             },
         };
         draw_shell(&mut root_ui, &mut app_state.ui_state, frame)
