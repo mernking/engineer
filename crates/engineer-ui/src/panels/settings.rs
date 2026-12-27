@@ -144,9 +144,11 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
     ui.separator();
 
     ui.horizontal_top(|ui| {
-        // Sidebar (filtered by search).
-        ui.set_width(150.0);
+        // Sidebar. The width is set on this CHILD ui — setting it on the
+        // row ui itself (the old code) squeezed the content area to
+        // ~zero and pushed every preferences page off-layout.
         ui.vertical(|ui| {
+            ui.set_width(160.0);
             ui.weak("WORKSPACE");
             for page in SettingsPage::ALL {
                 if page == SettingsPage::Physics {
@@ -169,10 +171,10 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
 
         ui.separator();
 
-        // Content page.
+        // Content page: takes the remaining width and the row height.
         ScrollArea::vertical()
             .id_salt("settings_content")
-            .max_height(380.0)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 let page_action = match model.page {
                     SettingsPage::General => draw_general_page(ui, model),
@@ -451,12 +453,16 @@ fn draw_physics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
         ("Thermal / EM", "Elmer FEM fields (M27)", &mut model.domains.thermal),
         ("Wear", "Archard wear + reduced EHL (M27)", &mut model.domains.wear),
     ];
-    for (label, hint, enabled) in rows {
-        ui.horizontal(|ui| {
-            ui.checkbox(enabled, label);
-            ui.weak(hint);
+    Grid::new("physics_domains_grid")
+        .num_columns(2)
+        .spacing([16.0, 6.0])
+        .show(ui, |ui| {
+            for (label, hint, enabled) in rows {
+                ui.checkbox(enabled, label);
+                ui.weak(hint);
+                ui.end_row();
+            }
         });
-    }
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {

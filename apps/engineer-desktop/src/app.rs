@@ -1041,12 +1041,18 @@ fn draw_settings_window(
     let mut settings_open = app_state.settings_open;
     let mut action = SettingsAction::None;
 
+    // Open centred on screen (and movable/resizable afterwards) so the
+    // dialog never spawns half off-screen on small displays.
+    let centred = ctx.viewport_rect().center() - egui::vec2(380.0, 260.0);
     egui::Window::new("Preferences")
         .id(egui::Id::new("settings_window"))
         .open(&mut settings_open)
         .resizable(true)
+        .default_pos(centred)
         .default_width(760.0)
         .default_height(520.0)
+        .min_width(560.0)
+        .min_height(380.0)
         .show(ctx, |ui| {
             action = ui_draw_settings(ui, &mut model);
         });

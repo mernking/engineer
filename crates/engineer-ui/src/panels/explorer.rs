@@ -56,7 +56,11 @@ pub fn draw_explorer(ui: &mut Ui, project: &Project, selection: &SelectionView) 
                         CollapsingHeader::new(&robot.name)
                             .default_open(true)
                             .show(ui, |ui| {
-                            ui.label("Links");
+                            // Links and Joints are each collapsible so a
+                            // robot with many joints stays compact.
+                            CollapsingHeader::new(format!("Links ({})", robot.links.len()))
+                                .default_open(true)
+                                .show(ui, |ui| {
                             for link in &robot.links {
                                 let is_selected = selection.robot.as_deref() == Some(robot.name.as_str())
                                     && selection.link.as_deref() == Some(link.name.as_str())
@@ -69,9 +73,12 @@ pub fn draw_explorer(ui: &mut Ui, project: &Project, selection: &SelectionView) 
                                     });
                                 }
                             }
+                                });
 
                             ui.add_space(4.0);
-                            ui.label("Joints");
+                            CollapsingHeader::new(format!("Joints ({})", robot.joints.len()))
+                                .default_open(true)
+                                .show(ui, |ui| {
                             for joint in &robot.joints {
                                 let is_selected = selection.robot.as_deref() == Some(robot.name.as_str())
                                     && selection.joint.as_deref() == Some(joint.name.as_str());
@@ -84,6 +91,7 @@ pub fn draw_explorer(ui: &mut Ui, project: &Project, selection: &SelectionView) 
                                     });
                                 }
                             }
+                                });
                             });
                     });
                 });
