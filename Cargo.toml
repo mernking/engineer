@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "apps/engineer-desktop",
+    "crates/engineer-agent",
     "crates/engineer-core",
     "crates/engineer-scene",
     "crates/engineer-ui",
@@ -15,6 +16,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 engineer-core = { path = "crates/engineer-core" }
+engineer-agent = { path = "crates/engineer-agent" }
 engineer-scene = { path = "crates/engineer-scene" }
 engineer-ui = { path = "crates/engineer-ui" }
 
