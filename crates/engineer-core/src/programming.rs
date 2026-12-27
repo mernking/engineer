@@ -20,6 +20,8 @@ use crate::robot::{Joint, MotorMode, Robot};
 pub enum SourceLanguage {
     Cpp,
     C,
+    Python,
+    Rust,
 }
 
 impl SourceLanguage {
@@ -27,6 +29,8 @@ impl SourceLanguage {
         match self {
             SourceLanguage::Cpp => "C++",
             SourceLanguage::C => "C",
+            SourceLanguage::Python => "Python",
+            SourceLanguage::Rust => "Rust",
         }
     }
 
@@ -34,6 +38,8 @@ impl SourceLanguage {
         match self {
             SourceLanguage::Cpp => "cpp",
             SourceLanguage::C => "c",
+            SourceLanguage::Python => "py",
+            SourceLanguage::Rust => "rs",
         }
     }
 
@@ -41,6 +47,9 @@ impl SourceLanguage {
         match self {
             SourceLanguage::Cpp => "-std=c++17",
             SourceLanguage::C => "-std=c11",
+            // Python/Rust builds do not use a -std flag (see build helpers).
+            SourceLanguage::Python => "",
+            SourceLanguage::Rust => "--edition=2021",
         }
     }
 
@@ -48,6 +57,8 @@ impl SourceLanguage {
         match self {
             SourceLanguage::Cpp => "ENGINEER_CPP_COMPILER",
             SourceLanguage::C => "ENGINEER_C_COMPILER",
+            SourceLanguage::Python => "ENGINEER_PYTHON",
+            SourceLanguage::Rust => "ENGINEER_RUSTC",
         }
     }
 
@@ -55,6 +66,8 @@ impl SourceLanguage {
         match self {
             SourceLanguage::Cpp => &["clang++", "g++", "c++"],
             SourceLanguage::C => &["clang", "gcc", "cc"],
+            SourceLanguage::Python => &["python3", "python"],
+            SourceLanguage::Rust => &["rustc"],
         }
     }
 }
@@ -133,6 +146,17 @@ pub fn build_program(
     let exe_name = if cfg!(windows) { format!("{stem}.exe") } else { stem };
     let output_path = output_dir.join(exe_name);
 
+    // Python and Rust have no single-command build like C/C++.
+    match language {
+        SourceLanguage::Python => {
+            return build_python(&compiler, source, output_dir, include_dir, &output_path);
+        }
+        SourceLanguage::Rust => {
+            return build_rust(&compiler, source, output_dir, include_dir, &output_path);
+        }
+        SourceLanguage::Cpp | SourceLanguage::C => {}
+    }
+
     let mut command = Command::new(&compiler);
     command
         .arg(language.std_flag())
@@ -166,6 +190,143 @@ pub fn build_program(
             diagnostics: format!("Failed to run compiler: {e}"),
             compiler: compiler_name,
         },
+    }
+}
+
+fn capture_output(command: &mut Command) -> (bool, String) {
+    match command.output() {
+        Ok(out) => {
+            let mut diagnostics = String::from_utf8_lossy(&out.stdout).into_owned();
+            diagnostics.push_str(&String::from_utf8_lossy(&out.stderr));
+            (out.status.success(), diagnostics.trim().to_string())
+        }
+        Err(e) => (false, format!("Failed to run compiler: {e}")),
+    }
+}
+
+/// Python "build": syntax-check with py_compile, copy the SDK module
+/// next to the program (so `from engineer import Simulation` works from
+/// the script's own directory), and write an executable copy with a
+/// shebang. On Windows the output is a `.py` file (no shebang exec).
+fn build_python(
+    interpreter: &Path,
+    source: &Path,
+    output_dir: &Path,
+    include_dir: &Path,
+    output_path: &Path,
+) -> BuildOutcome {
+    let compiler_name = interpreter.to_string_lossy().into_owned();
+    let fail = |diagnostics: String| BuildOutcome {
+        success: false,
+        output_path: None,
+        diagnostics,
+        compiler: compiler_name.clone(),
+    };
+
+    let pyc = output_dir.join(".engineer-checked.pyc");
+    let (checked, diagnostics) = capture_output(
+        Command::new(interpreter)
+            .arg("-c")
+            .arg("import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)")
+            .arg(source)
+            .arg(&pyc),
+    );
+    if !checked {
+        return fail(diagnostics);
+    }
+    let _ = std::fs::remove_file(&pyc);
+
+    let sdk_module = include_dir.join("engineer.py");
+    if sdk_module.exists() {
+        let _ = std::fs::copy(&sdk_module, output_dir.join("engineer.py"));
+    }
+
+    let content = match std::fs::read_to_string(source) {
+        Ok(c) => c,
+        Err(e) => return fail(format!("Could not read program: {e}")),
+    };
+    let script = if content.starts_with("#!") {
+        content
+    } else {
+        format!("#!/usr/bin/env python3\n{content}")
+    };
+    let out_path = if cfg!(windows) {
+        output_path.with_extension("py")
+    } else {
+        output_path.to_path_buf()
+    };
+    if let Err(e) = std::fs::write(&out_path, script) {
+        return fail(format!("Could not write program: {e}"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(0o755));
+    }
+    BuildOutcome {
+        success: true,
+        output_path: Some(out_path),
+        diagnostics,
+        compiler: compiler_name,
+    }
+}
+
+/// Rust build: compile `sdk/rust/engineer.rs` to an rlib, then link the
+/// program against it with `--extern engineer=...`. Single-file programs,
+/// no Cargo needed.
+fn build_rust(
+    rustc: &Path,
+    source: &Path,
+    output_dir: &Path,
+    include_dir: &Path,
+    output_path: &Path,
+) -> BuildOutcome {
+    let compiler_name = rustc.to_string_lossy().into_owned();
+    let fail = |diagnostics: String| BuildOutcome {
+        success: false,
+        output_path: None,
+        diagnostics,
+        compiler: compiler_name.clone(),
+    };
+
+    let sdk_lib = include_dir.join("engineer.rs");
+    if !sdk_lib.exists() {
+        return fail(format!(
+            "Rust SDK module not found at {} (expected sdk/rust/engineer.rs).",
+            sdk_lib.display()
+        ));
+    }
+    let rlib = output_dir.join("libengineer.rlib");
+    let (sdk_ok, diagnostics) = capture_output(
+        Command::new(rustc)
+            .arg("--edition=2021")
+            .arg("--crate-type")
+            .arg("rlib")
+            .arg(&sdk_lib)
+            .arg("-o")
+            .arg(&rlib),
+    );
+    if !sdk_ok {
+        return fail(diagnostics);
+    }
+
+    let (ok, diagnostics) = capture_output(
+        Command::new(rustc)
+            .arg("--edition=2021")
+            .arg("-O")
+            .arg("--extern")
+            .arg(format!("engineer={}", rlib.display()))
+            .arg("-L")
+            .arg(output_dir)
+            .arg(source)
+            .arg("-o")
+            .arg(output_path),
+    );
+    BuildOutcome {
+        success: ok && output_path.exists(),
+        output_path: (ok && output_path.exists()).then(|| output_path.to_path_buf()),
+        diagnostics,
+        compiler: compiler_name,
     }
 }
 
@@ -622,6 +783,26 @@ mod tests {
         }
         let (values, logs) =
             run_looping_demo(SourceLanguage::C, "examples/programs/demo_arm.c", "sdk/c");
+        assert_demo_animates(&values, &logs);
+    }
+
+    #[test]
+    fn python_sdk_example_builds_and_runs_against_the_runtime() {
+        if find_compiler(SourceLanguage::Python).is_none() {
+            return;
+        }
+        let (values, logs) =
+            run_looping_demo(SourceLanguage::Python, "examples/programs/demo_arm.py", "sdk/python");
+        assert_demo_animates(&values, &logs);
+    }
+
+    #[test]
+    fn rust_sdk_example_compiles_and_runs_against_the_runtime() {
+        if find_compiler(SourceLanguage::Rust).is_none() {
+            return;
+        }
+        let (values, logs) =
+            run_looping_demo(SourceLanguage::Rust, "examples/programs/demo_arm.rs", "sdk/rust");
         assert_demo_animates(&values, &logs);
     }
 
