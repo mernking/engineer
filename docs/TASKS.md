@@ -91,6 +91,11 @@ UI (`engineer-ui` + desktop):
 - [x] Preferences > Physics skeleton: domain enable switches persisted in
       `UiPreferences` (domains report "disabled" to tools when off)
 - [x] Example program + compile/run tests (incl. missing-compiler path)
+- [x] Animation loop: host stepper thread advances motors at 60 Hz
+      independent of program output; demo and generated control files
+      loop until Stop (Stop now kills the child; killed != error)
+- [x] Per-URDF control file: every imported robot gets
+      `programs/cpp/<robot>.cpp` sweeping its own joints within limits
 
 ## M20 — C programming environment (Phase 4)
 

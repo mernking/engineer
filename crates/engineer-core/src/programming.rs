@@ -567,20 +567,33 @@ mod tests {
         let mut stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
 
+        // The demo loops forever (animation), so drive it for a bounded
+        // number of protocol lines, then kill it like the Stop button.
+        let mut lines_seen = 0usize;
         for line in stdout.lines() {
             let line = line.expect("child stdout line");
             let response = runtime.handle_line(&line);
-            runtime.step(0.1);
-            writeln!(stdin, "{response}").expect("write response");
-            stdin.flush().expect("flush response");
+            runtime.step(0.05);
+            lines_seen += 1;
+            if lines_seen >= 80 {
+                let _ = child.kill();
+                break;
+            }
+            if writeln!(stdin, "{response}").is_err() || stdin.flush().is_err() {
+                let _ = child.kill();
+                break;
+            }
         }
-        let status = child.wait().expect("wait for demo");
-        assert!(status.success(), "demo exited with {status}");
+        let _ = child.wait().expect("wait for demo");
 
         let values = runtime.joint_values();
-        assert_eq!(values["sample_arm/shoulder_yaw"], 0.5);
+        let moved = values
+            .values()
+            .filter(|v| v.abs() > 0.05)
+            .count();
+        assert!(moved >= 2, "demo loop should move joints, got {values:?}");
         let logs = runtime.take_logs();
-        assert!(logs.iter().any(|l| l.contains("done")), "{logs:?}");
+        assert!(logs.iter().any(|l| l.contains("found")), "{logs:?}");
         let _ = std::fs::remove_dir_all(&out_dir);
     }
 

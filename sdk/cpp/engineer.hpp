@@ -21,9 +21,11 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace engineer {
@@ -117,6 +119,12 @@ class Simulation {
     void log(const std::string& message) {
         std::string req = "{\"cmd\":\"log\",\"message\":\"" + esc(message) + "\"}";
         send(req);
+    }
+
+    /// Pause this program (animation loops: sleep between frames so the
+    /// host is not flooded with requests).
+    void sleep_ms(int ms) const {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     }
 
   private:
