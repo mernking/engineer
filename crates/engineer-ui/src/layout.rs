@@ -18,6 +18,7 @@ pub enum BottomTab {
     #[default]
     Console,
     Timeline,
+    Agent,
 }
 
 /// Interface density: spacing and row height.
@@ -167,6 +168,49 @@ pub struct UiPreferences {
     pub textured_materials: bool,
     #[serde(default)]
     pub domain_enabled: DomainToggles,
+    /// Internal AI assistant configuration (M21). The API key lives
+    /// only in app preferences (ui_prefs.json), never in projects.
+    #[serde(default)]
+    pub assistant: AssistantPrefs,
+}
+
+/// AI assistant preferences (Preferences > Assistant).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssistantPrefs {
+    /// "openai" (OpenAI-compatible) or "anthropic".
+    #[serde(default = "default_ai_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    /// Plaintext on disk in ui_prefs.json — the UI warns about this.
+    /// `ENGINEER_AI_API_KEY` env var overrides it when set.
+    #[serde(default)]
+    pub api_key: String,
+    /// "ask" | "auto" | "full" permission mode.
+    #[serde(default = "default_ai_permission")]
+    pub permission: String,
+}
+
+fn default_ai_provider() -> String {
+    "openai".to_string()
+}
+
+fn default_ai_permission() -> String {
+    "ask".to_string()
+}
+
+impl Default for AssistantPrefs {
+    fn default() -> Self {
+        Self {
+            provider: default_ai_provider(),
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+            permission: default_ai_permission(),
+        }
+    }
 }
 
 fn default_accent_hex() -> String {
@@ -196,6 +240,7 @@ impl Default for UiPreferences {
             rendering_quality: RenderingQuality::Medium,
             textured_materials: false,
             domain_enabled: DomainToggles::default(),
+            assistant: AssistantPrefs::default(),
         }
     }
 }

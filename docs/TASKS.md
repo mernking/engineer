@@ -123,14 +123,16 @@ UI (`engineer-ui` + desktop):
 - [x] Lucide (ISC) icons in the Explorer — link (links), axis-3d
       (joints), cpu (controllers); SVGs + license in `assets/icons/`
 
-## M21 — Internal AI agent (Phase 5a)
+## M21 — Internal AI agent (Phase 5a) — done (desktop integration)
 
-- [ ] `engineer-agent` crate: OpenAI-compatible + Anthropic providers (user API key / env var)
-- [ ] Worker-thread loop; tools dispatched to main thread via channel
-- [ ] Tools: scene/robots/joints/timeline/IK, viewport screenshot (vision), program write/compile/run, project, console
-- [ ] Tools respect domain switches (structured "disabled in Settings" results)
-- [ ] Permission modes Ask/Auto/Full; Preferences > Assistant category
-- [ ] Agent panel tab: transcript, input, Send/Stop, tool-call log
+- [x] `engineer-agent` crate: OpenAI-compatible + Anthropic providers (user API key / env var)
+- [x] Worker-thread loop; tools dispatched to main thread via channel
+- [x] Tools: scene/robots/joints/timeline/IK, viewport screenshot (vision), program write/compile/run, project, console
+      (screenshot returns a structured note until the renderer capture lands in M22)
+- [x] Tools respect domain switches (structured "disabled in Settings" results)
+- [x] Permission modes Ask/Auto/Full; Preferences > Assistant category
+      (Ask parks write/exec calls with an Approve/Deny prompt in the panel)
+- [x] Agent panel tab: transcript, input, Send/Stop, tool-call log
 
 ## M22 — CLI + MCP (Phase 5b)
 

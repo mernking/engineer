@@ -2415,6 +2415,7 @@ dependencies = [
  "bevy_egui",
  "directories",
  "egui",
+ "engineer-agent",
  "engineer-core",
  "engineer-scene",
  "engineer-ui",

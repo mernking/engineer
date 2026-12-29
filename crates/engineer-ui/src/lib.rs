@@ -6,10 +6,12 @@ pub mod shell;
 pub mod theme;
 
 pub use layout::{
-    BottomTab, DomainToggles, LayoutState, RenderingQuality, RightTab, UiDensity, UiPreferences,
+    AssistantPrefs, BottomTab, DomainToggles, LayoutState, RenderingQuality, RightTab, UiDensity,
+    UiPreferences,
 };
 pub use panels::programs::{ProgramCommand, ProgramsOutput, ProgramsView};
 pub use panels::explorer::ExplorerAction;
+pub use panels::agent::{AgentOutput, AgentView};
 pub use panels::console::{LogLevel, LogLine};
 pub use shell::{
     IkCommand, IkView, MenuAction, SelectionView, ShellFrame, ShellOutput, StatusInfo,

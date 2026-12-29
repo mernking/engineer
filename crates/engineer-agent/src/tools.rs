@@ -24,6 +24,14 @@ pub enum ToolTier {
     Exec,
 }
 
+pub fn tool_tier_tag(tier: ToolTier) -> &'static str {
+    match tier {
+        ToolTier::Read => "read",
+        ToolTier::Write => "write",
+        ToolTier::Exec => "exec",
+    }
+}
+
 pub fn tool_tier(name: &str) -> ToolTier {
     match name {
         "scene.get_state" | "scene.list_robots" | "robot.get_joints" | "motor.get"

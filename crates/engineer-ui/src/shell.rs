@@ -15,7 +15,8 @@ use engineer_core::{Project, ThemeTokens};
 use crate::layout::{BottomTab, LayoutState, RightTab};
 use crate::panels::console::LogLine;
 use crate::panels::programs::{ProgramCommand, ProgramsView};
-use crate::panels::{console, explorer, programs, properties, timeline};
+use crate::panels::agent::AgentView;
+use crate::panels::{agent, console, explorer, programs, properties, timeline};
 
 /// Actions that can come from the menu bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -186,6 +187,8 @@ pub struct ShellFrame<'a> {
     pub programs: ProgramsView,
     /// Controller files per robot: (robot name, program-relative paths).
     pub controllers: Vec<(String, Vec<String>)>,
+    /// Internal AI agent transcript + running state.
+    pub agent: AgentView,
 }
 
 /// Output from drawing the shell.
@@ -225,6 +228,14 @@ pub struct ShellOutput {
     pub program_tab_activate: Option<String>,
     /// Action requested from the Scene Explorer (robot/controller menus).
     pub explorer_action: Option<explorer::ExplorerAction>,
+    /// Agent prompt submitted from the Agent panel.
+    pub agent_send: Option<String>,
+    /// Stop button pressed in the Agent panel.
+    pub agent_stop: bool,
+    /// Approve the pending tool call.
+    pub agent_approve: bool,
+    /// Deny the pending tool call.
+    pub agent_deny: bool,
 }
 
 /// Mutable UI state that persists across frames.
@@ -238,6 +249,8 @@ pub struct UiState {
     pub program_selected: Option<String>,
     /// Open editor tabs (program-relative paths), in display order.
     pub program_tabs: Vec<String>,
+    /// Agent panel input buffer.
+    pub agent_input: String,
 }
 
 /// Draw the complete application shell on the given root Ui.
@@ -257,6 +270,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         programs: programs_view,
         ik: ik_view,
         controllers,
+        agent: agent_view,
     } = frame;
 
     // Menu bar — top edge.
@@ -282,6 +296,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
                     ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
+                    ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Agent, "Agent");
                 });
                 ui.separator();
                 match ui_state.layout.bottom_tab {
@@ -290,6 +305,13 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
                         if let Some(cmd) = timeline::draw_timeline(ui, &timeline_view) {
                             output.timeline_command = Some(cmd);
                         }
+                    }
+                    BottomTab::Agent => {
+                        let aout = agent::draw_agent(ui, &agent_view, &mut ui_state.agent_input);
+                        output.agent_send = aout.send;
+                        output.agent_stop = aout.stop;
+                        output.agent_approve = aout.approve;
+                        output.agent_deny = aout.deny;
                     }
                 }
             });

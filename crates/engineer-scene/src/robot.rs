@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
-use engineer_core::{Geom, MeshData, Robot};
+use engineer_core::{Geom, MeshData, Robot, MotorMode};
 
 use crate::theme::{SceneTheme, ViewportSettings};
 
@@ -53,22 +53,50 @@ impl SceneRobots {
 }
 
 /// Joint values keyed by `"{robot}/{joint}"`.
+///
+/// Named field (not a tuple) so motor command state can live alongside
+/// the positions without changing construction sites; positions are in
+/// `.0` and via `get`/`for_robot` helpers.
 #[derive(Resource, Clone, Debug, Default)]
-pub struct JointValues(pub HashMap<String, f32>);
+pub struct JointValues {
+    pub positions: std::collections::HashMap<String, f32>,
+    /// Motor command modes keyed `"{robot}/{joint}"` (position/velocity/
+    /// torque/disabled).
+    pub motor_modes: std::collections::HashMap<String, MotorMode>,
+    /// Velocity-mode commands keyed `"{robot}/{joint}"`.
+    pub motor_velocities: std::collections::HashMap<String, f32>,
+    /// Torque-mode commands keyed `"{robot}/{joint}"`.
+    pub motor_torques: std::collections::HashMap<String, f32>,
+    /// Motor enabled flags keyed `"{robot}/{joint}"`.
+    pub motor_enabled: std::collections::HashMap<String, bool>,
+}
 
 impl JointValues {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn key(robot: &str, joint: &str) -> String {
         format!("{robot}/{joint}")
     }
 
     pub fn get(&self, robot: &str, joint: &str) -> f32 {
-        self.0.get(&Self::key(robot, joint)).copied().unwrap_or(0.0)
+        self.positions
+            .get(&Self::key(robot, joint))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Set a joint position (or motor command position) for one joint.
+    pub fn set(&mut self, robot: &str, joint: &str, value: f32) {
+        self.positions
+            .insert(Self::key(robot, joint), value);
     }
 
     /// Values for one robot with the prefix stripped, ready for core FK.
     pub fn for_robot(&self, robot_name: &str) -> HashMap<String, f32> {
         let prefix = format!("{robot_name}/");
-        self.0
+        self.positions
             .iter()
             .filter_map(|(k, v)| k.strip_prefix(&prefix).map(|j| (j.to_string(), *v)))
             .collect()
@@ -78,9 +106,10 @@ impl JointValues {
     /// Existing values are kept, so refreshing after an edit loses nothing.
     pub fn seed_robot(&mut self, robot: &Robot) {
         for joint in robot.movable_joints() {
-            self.0
-                .entry(Self::key(&robot.name, &joint.name))
-                .or_insert_with(|| joint.clamped(0.0));
+            let key = Self::key(&robot.name, &joint.name);
+            self.positions.entry(key.clone()).or_insert_with(|| joint.clamped(0.0));
+            self.motor_modes.entry(key.clone()).or_insert(joint.motor_mode);
+            self.motor_enabled.entry(key).or_insert(true);
         }
     }
 }
@@ -567,8 +596,8 @@ mod tests {
         let robot = test_robot();
         let mut values = JointValues::default();
         values.seed_robot(&robot);
-        values.0.insert(JointValues::key("arm", "j1"), 1.2);
-        values.0.insert(JointValues::key("other", "j1"), 9.0);
+        values.positions.insert(JointValues::key("arm", "j1"), 1.2);
+        values.positions.insert(JointValues::key("other", "j1"), 9.0);
         let for_arm = values.for_robot("arm");
         assert_eq!(for_arm.get("j1"), Some(&1.2));
         assert_eq!(for_arm.len(), 1);
@@ -652,7 +681,7 @@ mod tests {
         app.insert_resource(robots);
 
         let mut values = JointValues::default();
-        values.0.insert("arm/j1".to_string(), std::f32::consts::FRAC_PI_2);
+        values.positions.insert("arm/j1".to_string(), std::f32::consts::FRAC_PI_2);
         app.insert_resource(values);
 
         app.update();

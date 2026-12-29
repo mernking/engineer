@@ -23,10 +23,10 @@ use engineer_scene::{
     scene_bounds, spawn_scene_cameras,
 };
 use engineer_ui::{
-    ExplorerAction, IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction, ProgramCommand,
-    ProgramsView, SelectionView, SettingsAction, SettingsModel, ShellFrame, StatusInfo,
-    TimelineCommand, TimelineView, UiPreferences, UiState, ViewportCommand, ViewportViewState,
-    draw_settings as ui_draw_settings, draw_shell,
+    AgentView, ExplorerAction, IkCommand, IkView, LayoutState, LogLevel, LogLine, MenuAction,
+    ProgramCommand, ProgramsView, SelectionView, SettingsAction, SettingsModel, ShellFrame,
+    StatusInfo, TimelineCommand, TimelineView, UiPreferences, UiState, ViewportCommand,
+    ViewportViewState, draw_settings as ui_draw_settings, draw_shell,
 };
 
 use crate::bridge::{init_viewport_image, physical_size};
@@ -68,6 +68,8 @@ pub struct AppState {
     pub programs_files: Vec<String>,
     pub program_status: String,
     pub program_running: bool,
+    /// Internal AI agent session (transcript + running/stop handle).
+    pub agent_session: crate::agent::AgentSession,
     /// Create-controller wizard state (Scene Explorer right-click).
     pub controller_wizard: Option<ControllerWizard>,
     /// Rename dialog state (robot or controller).
@@ -109,16 +111,21 @@ enum ProgEvent {
 /// mutex-wrapped because bevy resources must be `Sync` and
 /// `mpsc::Receiver` is not.
 #[derive(Resource, Default)]
-struct BuildJob {
+pub(crate) struct BuildJob {
     rx: Option<Mutex<std::sync::mpsc::Receiver<BuildOutcome>>>,
     run_after: bool,
 }
 
-/// Running program state (polled each frame).
+/// Running program state (polled each frame), plus the internal AI
+/// agent's channels (kept here to stay under Bevy's system-param limit).
 #[derive(Resource, Default)]
-struct RunState {
+pub(crate) struct RunState {
     events: Option<Mutex<std::sync::mpsc::Receiver<ProgEvent>>>,
     stop: Option<Arc<AtomicBool>>,
+    /// Agent tool-call requests from the worker thread.
+    pub agent_tool_rx: Option<Mutex<std::sync::mpsc::Receiver<engineer_agent::ToolRequest>>>,
+    /// Agent events from the worker thread.
+    pub agent_event_rx: Option<Mutex<std::sync::mpsc::Receiver<engineer_agent::AgentEvent>>>,
 }
 
 impl AppState {
@@ -158,6 +165,7 @@ impl Default for AppState {
             programs_files: Vec::new(),
             program_status: "Not built yet.".to_string(),
             program_running: false,
+            agent_session: crate::agent::AgentSession::default(),
             controller_wizard: None,
             prompt_dialog: None,
         }
@@ -365,7 +373,7 @@ fn controllers_dir(state: &AppState) -> PathBuf {
 
 /// Resolve a program-relative path (see [`programs_root`]) to a disk
 /// path. Legacy bare file names are looked up in the `cpp/` directory.
-fn resolve_program_path(state: &AppState, rel: &str) -> PathBuf {
+pub(crate) fn resolve_program_path(state: &AppState, rel: &str) -> PathBuf {
     let path = Path::new(rel);
     if path.is_absolute() {
         return path.to_path_buf();
@@ -392,7 +400,7 @@ fn normalize_program_rel(files: &[String], rel: &str) -> String {
 }
 
 /// Open (or focus) a program file in a new editor tab.
-fn open_program_tab(state: &mut AppState, rel: &str) {
+pub(crate) fn open_program_tab(state: &mut AppState, rel: &str) {
     let rel = normalize_program_rel(&state.programs_files.clone(), rel);
     if !state.ui_state.program_tabs.contains(&rel) {
         state.ui_state.program_tabs.push(rel.clone());
@@ -690,7 +698,7 @@ fn control_rs_for_robot(robot: &engineer_core::Robot) -> String {
 /// refresh the file list, and load the selected file into the editor.
 /// Controllers are NOT auto-created: users create them per robot from
 /// the Scene Explorer right-click menu (Create Controller...).
-fn refresh_programs(state: &mut AppState) {
+pub(crate) fn refresh_programs(state: &mut AppState) {
     let dir = programs_dir(state);
     // Seed the example programs in every supported language.
     seed_demo(&dir, "demo_arm.cpp", "engineer-demo:v2", DEMO_PROGRAM);
@@ -806,7 +814,7 @@ fn ui_system(
     mut selection_res: ResMut<SceneSelection>,
     mut ik_target_res: ResMut<IkTarget>,
     mut build_job: ResMut<BuildJob>,
-    run_state: Res<RunState>,
+    mut run_state: ResMut<RunState>,
     nodes: Query<&LinkNode>,
     mut orbit_cameras: Query<&mut OrbitCamera, With<ViewportCamera>>,
     mut viewport_cameras: Query<&mut Camera, With<ViewportCamera>>,
@@ -866,7 +874,7 @@ fn ui_system(
                 selection_label: selection_view.label(),
             },
             selection: selection_view.clone(),
-            joint_values: &joint_values_res.0,
+            joint_values: &joint_values_res.positions,
             joint_locks: &joint_locks,
             timeline: TimelineView {
                 time: app_state.timeline_time,
@@ -915,6 +923,15 @@ fn ui_system(
                     (robot.name.clone(), files)
                 })
                 .collect(),
+            agent: AgentView {
+                lines: app_state.agent_session.transcript.clone(),
+                running: app_state.agent_session.running,
+                pending: app_state
+                    .agent_session
+                    .pending
+                    .as_ref()
+                    .map(|p| p.label.clone()),
+            },
         };
         draw_shell(&mut root_ui, &mut app_state.ui_state, frame)
     };
@@ -936,7 +953,7 @@ fn ui_system(
             app_state.timeline_playing = false;
             app_state.ik_enabled = false;
             app_state.ik_residual = None;
-            joint_values_res.0.clear();
+            joint_values_res.positions.clear();
             selection_res.clear();
             refresh_scene(&app_state, &mut scene_robots, &mut joint_values_res);
             refresh_tokens(&mut app_state);
@@ -984,7 +1001,7 @@ fn ui_system(
         selection_res.joint = requested.joint.clone();
     }
     if let Some((key, value)) = &output.joint_edit {
-        joint_values_res.0.insert(key.clone(), clamp_joint_value(&app_state.project, key, *value));
+        joint_values_res.positions.insert(key.clone(), clamp_joint_value(&app_state.project, key, *value));
         app_state.dirty = true;
     }
     if let Some(key) = &output.lock_toggle {
@@ -1045,6 +1062,61 @@ fn ui_system(
             &mut selection_res,
             action,
         );
+    }
+
+    // Internal AI agent: Send spawns the worker thread; Stop cancels it;
+    // tool requests execute on this thread; events feed the transcript.
+    if output.agent_stop {
+        if let Some(stop) = &app_state.agent_session.stop {
+            stop.store(true, Ordering::SeqCst);
+        }
+        app_state.agent_session.running = false;
+    }
+    if output.agent_approve || output.agent_deny {
+        crate::agent::resolve_pending_tool(
+            &mut app_state,
+            &mut joint_values_res,
+            &mut scene_robots,
+            &mut selection_res,
+            &mut run_state,
+            &mut build_job,
+            output.agent_approve,
+        );
+    }
+    if let Some(prompt) = output.agent_send.clone() {
+        crate::agent::start_agent_run(
+            &mut app_state,
+            &mut run_state,
+            prompt,
+        );
+    }
+    {
+        let permission = app_state.ui_prefs.assistant.permission.clone();
+        crate::agent::poll_agent_events(
+            &mut app_state.agent_session,
+            &mut run_state.agent_event_rx,
+            &permission,
+        );
+        loop {
+            let request = run_state
+                .agent_tool_rx
+                .as_ref()
+                .and_then(|rx| rx.lock().ok().and_then(|guard| guard.try_recv().ok()));
+            let Some(request) = request else { break };
+            crate::agent::prompt_or_execute_tool(
+                request,
+                &mut app_state,
+                &mut joint_values_res,
+                &mut scene_robots,
+                &mut selection_res,
+                &mut run_state,
+                &mut build_job,
+                &permission,
+            );
+        }
+    }
+    if app_state.agent_session.running {
+        ctx.request_repaint();
     }
 
     // Alt+drag moves the IK target on the view plane; releasing solves.
@@ -1114,15 +1186,15 @@ fn ui_system(
 
     if app_state.settings_open {
         draw_settings_window(ctx, &mut app_state, &mut viewport_settings, &mut scene_robots);
-        draw_controller_wizard(ctx, &mut app_state);
-        draw_prompt_dialog(
-            ctx,
-            &mut app_state,
-            &mut scene_robots,
-            &mut joint_values_res,
-            &mut selection_res,
-        );
     }
+    draw_controller_wizard(ctx, &mut *app_state);
+    draw_prompt_dialog(
+        ctx,
+        &mut *app_state,
+        &mut scene_robots,
+        &mut joint_values_res,
+        &mut selection_res,
+    );
 }
 
 fn apply_viewport_command(
@@ -1236,7 +1308,7 @@ fn do_save_as(app_state: &mut AppState) {
     do_save(app_state);
 }
 
-fn do_open_project(
+pub(crate) fn do_open_project(
     app_state: &mut AppState,
     scene_robots: &mut SceneRobots,
     values: &mut JointValues,
@@ -1245,7 +1317,7 @@ fn do_open_project(
 ) -> bool {
     match open_project_into(app_state, path) {
         Ok((count, diagnostics)) => {
-            values.0.clear();
+            values.positions.clear();
             app_state.joint_locks.clear();
             app_state.timeline_time = 0.0;
             app_state.timeline_playing = false;
@@ -1273,7 +1345,7 @@ fn do_open_project(
     }
 }
 
-fn do_import_urdf(
+pub(crate) fn do_import_urdf(
     app_state: &mut AppState,
     scene_robots: &mut SceneRobots,
     values: &mut JointValues,
@@ -1550,7 +1622,7 @@ fn rename_robot_in_project(
     let old_prefix = format!("{old_name}/");
     let new_prefix = format!("{new_name}/");
     let remapped: HashMap<String, f32> = values
-        .0
+        .positions
         .iter()
         .map(|(k, v)| {
             if let Some(rest) = k.strip_prefix(&old_prefix) {
@@ -1560,7 +1632,7 @@ fn rename_robot_in_project(
             }
         })
         .collect();
-    values.0 = remapped;
+    values.positions = remapped;
 
     if selection.robot.as_deref() == Some(old_name) {
         selection.robot = Some(new_name.to_string());
@@ -1589,7 +1661,7 @@ fn delete_robot_from_project(
     if robot_dir.exists() {
         let _ = std::fs::remove_dir_all(&robot_dir);
     }
-    values.0.retain(|k, _| !k.starts_with(&format!("{name}/")));
+    values.positions.retain(|k, _| !k.starts_with(&format!("{name}/")));
     if selection.robot.as_deref() == Some(name) {
         selection.clear();
     }
@@ -1818,6 +1890,14 @@ fn build_settings_model(state: &AppState) -> SettingsModel {
         domains: state.ui_prefs.domain_enabled,
         use_project_appearance: state.ui_prefs.use_project_appearance,
         editing_project: state.ui_prefs.use_project_appearance,
+        ai_provider: state.ui_prefs.assistant.provider.clone(),
+        ai_base_url: state.ui_prefs.assistant.base_url.clone(),
+        ai_model: state.ui_prefs.assistant.model.clone(),
+        ai_api_key: state.ui_prefs.assistant.api_key.clone(),
+        ai_permission: state.ui_prefs.assistant.permission.clone(),
+        ai_key_from_env: std::env::var("ENGINEER_AI_API_KEY")
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false),
         panel_left: state.ui_state.layout.left_open,
         panel_right: state.ui_state.layout.right_open,
         panel_bottom: state.ui_state.layout.bottom_open,
@@ -1841,8 +1921,20 @@ fn prefs_from_model(model: &SettingsModel) -> UiPreferences {
         rendering_quality: model.rendering_quality,
         textured_materials: model.textured_materials,
         domain_enabled: model.domains,
+        assistant: assistant_prefs_from_model(model),
     }
     .clamp()
+}
+
+/// Map the Preferences model to the assistant preferences.
+fn assistant_prefs_from_model(model: &SettingsModel) -> engineer_ui::AssistantPrefs {
+    engineer_ui::AssistantPrefs {
+        provider: model.ai_provider.clone(),
+        base_url: model.ai_base_url.clone(),
+        model: model.ai_model.clone(),
+        api_key: model.ai_api_key.clone(),
+        permission: model.ai_permission.clone(),
+    }
 }
 
 /// Copy a loaded profile's values into the dialog model (preview only).
@@ -1858,6 +1950,14 @@ fn apply_profile_to_model(model: &mut SettingsModel, prefs: &UiPreferences) {
     model.textured_materials = prefs.textured_materials;
     model.domains = prefs.domain_enabled;
     model.use_project_appearance = prefs.use_project_appearance;
+    model.ai_provider = prefs.assistant.provider.clone();
+    model.ai_base_url = prefs.assistant.base_url.clone();
+    model.ai_model = prefs.assistant.model.clone();
+    model.ai_api_key = prefs.assistant.api_key.clone();
+    model.ai_permission = prefs.assistant.permission.clone();
+    model.ai_key_from_env = std::env::var("ENGINEER_AI_API_KEY")
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false);
 }
 
 /// Draw the Preferences dialog with Apply/OK/Cancel semantics.
@@ -2017,6 +2117,7 @@ fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
     app_state.ui_prefs.textured_materials = model.textured_materials;
     app_state.ui_prefs.domain_enabled = model.domains;
     app_state.ui_prefs.use_project_appearance = model.use_project_appearance;
+    app_state.ui_prefs.assistant = assistant_prefs_from_model(model);
     app_state.ui_state.layout.left_open = model.panel_left;
     app_state.ui_state.layout.right_open = model.panel_right;
     app_state.ui_state.layout.bottom_open = model.panel_bottom;
@@ -2028,7 +2129,7 @@ fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
 /// Resolve a possibly-relative path against the current directory and
 /// lexical-normalize `.`/`..` components (no filesystem canon needed
 /// beyond existence checks by callers).
-fn absolutize(path: &Path) -> PathBuf {
+pub(crate) fn absolutize(path: &Path) -> PathBuf {
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -2056,8 +2157,20 @@ fn start_build(app_state: &mut AppState, build_job: &mut BuildJob, run_after: bo
         app_state.log(LogLevel::Warning, "No program file selected to build.");
         return;
     };
+    start_build_for(app_state, build_job, &selected, run_after);
+}
+
+/// Start a background compile of an arbitrary program (path relative to
+/// the programs root, or absolute). Agent tools use this so they can
+/// compile without changing the user's editor selection.
+pub(crate) fn start_build_for(
+    app_state: &mut AppState,
+    build_job: &mut BuildJob,
+    rel_path: &str,
+    run_after: bool,
+) {
     let dir = programs_dir(app_state);
-    let source = resolve_program_path(app_state, &selected);
+    let source = resolve_program_path(app_state, rel_path);
     let out_dir = dir.join("build");
     // Language + SDK include dir follow the file extension.
     let (language, sdk_subdir) =
@@ -2274,7 +2387,7 @@ fn poll_jobs(
         match event {
             ProgEvent::Values(snapshot) => {
                 for (key, value) in snapshot {
-                    values.0.insert(key, value);
+                    values.positions.insert(key, value);
                 }
             }
             ProgEvent::Logs(lines) => {
@@ -2332,7 +2445,7 @@ pub fn apply_timeline_sample(
     values: &mut JointValues,
 ) {
     for (key, value) in timeline.sample(time) {
-        values.0.insert(key, value);
+        values.positions.insert(key, value);
     }
 }
 
@@ -2483,7 +2596,7 @@ fn run_ik_solve(app_state: &mut AppState, values: &mut JointValues) -> Option<(b
     match solve_ik_position(&robot, &initial, &link, target, &IkConfig::default()) {
         Ok(result) => {
             for (joint, value) in &result.values {
-                values.0.insert(JointValues::key(&robot_name, joint), *value);
+                values.positions.insert(JointValues::key(&robot_name, joint), *value);
             }
             app_state.ik_residual = Some(result.residual);
             app_state.ik_converged = result.converged;
@@ -2718,7 +2831,7 @@ mod tests {
             state.ui_state.program_tabs,
             vec!["controllers/arm_mk2/ctrl.cpp".to_string()]
         );
-        assert!(values.0.keys().all(|k| k.starts_with("arm_mk2/")), "{:?}", values.0.keys().collect::<Vec<_>>());
+        assert!(values.positions.keys().all(|k| k.starts_with("arm_mk2/")), "{:?}", values.positions.keys().collect::<Vec<_>>());
         assert_eq!(selection.robot.as_deref(), Some("arm_mk2"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2739,6 +2852,170 @@ mod tests {
             normalize_program_rel(&["cpp/demo_arm.cpp".to_string()], "demo_arm.cpp"),
             "cpp/demo_arm.cpp"
         );
+    }
+
+    #[test]
+    fn agent_tools_move_joints_and_respect_disabled_domain() {
+        let dir = std::env::temp_dir().join("engineer-agent-tools-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("programs/cpp")).unwrap();
+        std::fs::write(dir.join("programs/cpp/demo_arm.cpp"), "int main() { return 0; }\n").unwrap();
+
+        let mut state = AppState::default();
+        state.project_path = Some(dir.join("project.json"));
+        let urdf = sample_robot_path().expect("sample_arm.urdf exists");
+        import_urdf_into(&mut state, &urdf).expect("sample imports");
+        let mut values = JointValues::default();
+        values.seed_robot(&state.project.robots[0]);
+        let mut scene_robots = SceneRobots::default();
+        let mut selection = SceneSelection::default();
+        let mut run_state = RunState::default();
+        let mut build_job = BuildJob::default();
+        let mut transcript: Vec<(String, String)> = Vec::new();
+        refresh_programs(&mut state);
+
+        let call = engineer_agent::ToolCall {
+            id: "t1".to_string(),
+            name: "robot.set_joint".to_string(),
+            arguments: serde_json::json!({
+                "robot": "sample_arm",
+                "joint": "shoulder_yaw",
+                "value": 0.75,
+            }),
+        };
+        let result = crate::agent_tools::run_tool(
+            call, &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, &mut transcript,
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        assert!((values.get("sample_arm", "shoulder_yaw") - 0.75).abs() < 1e-6);
+        assert!(transcript.iter().any(|(_, text)| text.contains("robot.set_joint")));
+
+        // With kinematics disabled, the same tool returns structured disabled.
+        state.ui_prefs.domain_enabled.kinematics = false;
+        let call = engineer_agent::ToolCall {
+            id: "t2".to_string(),
+            name: "robot.set_joint".to_string(),
+            arguments: serde_json::json!({
+                "robot": "sample_arm",
+                "joint": "shoulder_yaw",
+                "value": 0.0,
+            }),
+        };
+        let result = crate::agent_tools::run_tool(
+            call, &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, &mut transcript,
+        );
+        assert_eq!(result["ok"], false, "{result}");
+        assert_eq!(result["disabled"], true, "{result}");
+        state.ui_prefs.domain_enabled.kinematics = true;
+
+        // motor.get reads live motor state; program.run starts the real
+        // build pipeline (and leaves a build job queued).
+        let call = engineer_agent::ToolCall {
+            id: "t3".to_string(),
+            name: "motor.get".to_string(),
+            arguments: serde_json::json!({"robot": "sample_arm", "joint": "shoulder_yaw"}),
+        };
+        let result = crate::agent_tools::run_tool(
+            call, &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, &mut transcript,
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["mode"], "position", "{result}");
+
+        let call = engineer_agent::ToolCall {
+            id: "t4".to_string(),
+            name: "program.run".to_string(),
+            arguments: serde_json::json!({"path": "demo_arm.cpp"}),
+        };
+        let result = crate::agent_tools::run_tool(
+            call, &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, &mut transcript,
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(build_job.rx.is_some(), "program.run should queue a build");
+
+        // scene.import_urdf goes through the real import pipeline.
+        let call = engineer_agent::ToolCall {
+            id: "t5".to_string(),
+            name: "scene.import_urdf".to_string(),
+            arguments: serde_json::json!({"path": urdf.to_string_lossy()}),
+        };
+        let before = state.project.robots.len();
+        let result = crate::agent_tools::run_tool(
+            call, &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, &mut transcript,
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(state.project.robots.len(), before + 1, "{result}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_permission_parks_gated_tools_until_approved() {
+        let mut state = AppState::default();
+        let urdf = sample_robot_path().expect("sample_arm.urdf exists");
+        import_urdf_into(&mut state, &urdf).expect("sample imports");
+        let mut values = JointValues::default();
+        values.seed_robot(&state.project.robots[0]);
+        let mut scene_robots = SceneRobots::default();
+        let mut selection = SceneSelection::default();
+        let mut run_state = RunState::default();
+        let mut build_job = BuildJob::default();
+
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        let request = engineer_agent::ToolRequest {
+            call: engineer_agent::ToolCall {
+                id: "p1".to_string(),
+                name: "robot.set_joint".to_string(),
+                arguments: serde_json::json!({
+                    "robot": "sample_arm", "joint": "shoulder_yaw", "value": 0.9,
+                }),
+            },
+            reply: reply_tx,
+        };
+        let parked = crate::agent::prompt_or_execute_tool(
+            request, &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, "ask",
+        );
+        assert_eq!(parked["pending"], true, "{parked}");
+        assert!(state.agent_session.pending.is_some());
+        assert!((values.get("sample_arm", "shoulder_yaw") - 0.0).abs() < 1e-6,
+            "gated tool must not execute before approval");
+
+        crate::agent::resolve_pending_tool(
+            &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, true,
+        );
+        assert!(state.agent_session.pending.is_none());
+        let reply = reply_rx.try_recv().expect("approved tool replies");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!((values.get("sample_arm", "shoulder_yaw") - 0.9).abs() < 1e-6);
+
+        // Deny path: structured denial, no mutation.
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        let request = engineer_agent::ToolRequest {
+            call: engineer_agent::ToolCall {
+                id: "p2".to_string(),
+                name: "robot.set_joint".to_string(),
+                arguments: serde_json::json!({
+                    "robot": "sample_arm", "joint": "shoulder_yaw", "value": -0.5,
+                }),
+            },
+            reply: reply_tx,
+        };
+        let _ = crate::agent::prompt_or_execute_tool(
+            request, &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, "ask",
+        );
+        crate::agent::resolve_pending_tool(
+            &mut state, &mut values, &mut scene_robots, &mut selection,
+            &mut run_state, &mut build_job, false,
+        );
+        let reply = reply_rx.try_recv().expect("denied tool replies");
+        assert_eq!(reply["denied"], true, "{reply}");
+        assert!((values.get("sample_arm", "shoulder_yaw") - 0.9).abs() < 1e-6);
     }
 
     #[test]

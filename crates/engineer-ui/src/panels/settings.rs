@@ -17,14 +17,16 @@ pub enum SettingsPage {
     General,
     Layout,
     Graphics,
+    Assistant,
     Physics,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 4] = [
+    pub const ALL: [SettingsPage; 5] = [
         SettingsPage::General,
         SettingsPage::Layout,
         SettingsPage::Graphics,
+        SettingsPage::Assistant,
         SettingsPage::Physics,
     ];
 
@@ -33,6 +35,7 @@ impl SettingsPage {
             SettingsPage::General => "General",
             SettingsPage::Layout => "Layout",
             SettingsPage::Graphics => "Graphics",
+            SettingsPage::Assistant => "Assistant",
             SettingsPage::Physics => "Physics",
         }
     }
@@ -78,6 +81,15 @@ pub struct SettingsModel {
     pub rendering_quality: RenderingQuality,
     pub textured_materials: bool,
     pub domains: DomainToggles,
+    // Assistant (AI agent)
+    pub ai_provider: String,
+    pub ai_base_url: String,
+    pub ai_model: String,
+    pub ai_api_key: String,
+    pub ai_permission: String,
+    /// True when ENGINEER_AI_API_KEY is set in the environment (the
+    /// field below is then only a fallback). Display-only.
+    pub ai_key_from_env: bool,
     // Profiles (runtime only)
     pub profiles: Vec<String>,
     pub profile_name: String,
@@ -113,6 +125,13 @@ impl SettingsModel {
                 self.overlay_opacity = 0.85;
                 self.rendering_quality = RenderingQuality::Medium;
                 self.textured_materials = false;
+            }
+            SettingsPage::Assistant => {
+                self.ai_provider = "openai".to_string();
+                self.ai_base_url = String::new();
+                self.ai_model = String::new();
+                self.ai_permission = "ask".to_string();
+                // The API key is deliberately kept when resetting the page.
             }
             SettingsPage::Physics => {
                 self.domains = DomainToggles::default();
@@ -180,6 +199,7 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
                     SettingsPage::General => draw_general_page(ui, model),
                     SettingsPage::Layout => draw_layout_page(ui, model),
                     SettingsPage::Graphics => draw_graphics_page(ui, model),
+                    SettingsPage::Assistant => draw_assistant_page(ui, model),
                     SettingsPage::Physics => draw_physics_page(ui, model),
                 };
                 if page_action != SettingsAction::None {
@@ -438,6 +458,113 @@ fn draw_graphics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction 
     SettingsAction::None
 }
 
+fn draw_assistant_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
+    CollapsingHeader::new("AI provider")
+        .default_open(true)
+        .show(ui, |ui| {
+            Grid::new("ai_grid")
+                .num_columns(2)
+                .spacing([20.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Provider");
+                    let provider_label = match model.ai_provider.as_str() {
+                        "anthropic" => "Anthropic (Messages API)",
+                        _ => "OpenAI-compatible",
+                    };
+                    egui::ComboBox::from_id_salt("ai_provider")
+                        .selected_text(provider_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut model.ai_provider,
+                                "openai".to_string(),
+                                "OpenAI-compatible",
+                            );
+                            ui.selectable_value(
+                                &mut model.ai_provider,
+                                "anthropic".to_string(),
+                                "Anthropic (Messages API)",
+                            );
+                        });
+                    ui.end_row();
+
+                    ui.label("Base URL");
+                    let hint = if model.ai_provider == "anthropic" {
+                        "https://api.anthropic.com"
+                    } else {
+                        "https://api.openai.com/v1"
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut model.ai_base_url)
+                            .hint_text(hint)
+                            .desired_width(320.0),
+                    );
+                    ui.end_row();
+
+                    ui.label("Model");
+                    let hint = if model.ai_provider == "anthropic" {
+                        "claude-sonnet-4-5"
+                    } else {
+                        "gpt-4o-mini"
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut model.ai_model)
+                            .hint_text(hint)
+                            .desired_width(320.0),
+                    );
+                    ui.end_row();
+
+                    ui.label("API key");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut model.ai_api_key)
+                            .password(true)
+                            .hint_text("sk-...")
+                            .desired_width(320.0),
+                    );
+                    ui.end_row();
+                });
+            if model.ai_key_from_env {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "ENGINEER_AI_API_KEY is set in the environment and overrides this field.",
+                );
+            }
+            ui.weak("Stored in plaintext in ui_prefs.json on this machine (never in project files). Prefer the ENGINEER_AI_API_KEY env var on shared machines.");
+            ui.weak("OpenAI-compatible covers OpenAI, OpenRouter, Ollama, vLLM and similar /chat/completions endpoints.");
+        });
+
+    CollapsingHeader::new("Permissions")
+        .default_open(true)
+        .show(ui, |ui| {
+            let label = match model.ai_permission.as_str() {
+                "auto" => "Auto (confirm compile/run)",
+                "full" => "Full (allow everything)",
+                _ => "Ask (confirm writes)",
+            };
+            egui::ComboBox::from_id_salt("ai_permission")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut model.ai_permission,
+                        "ask".to_string(),
+                        "Ask (confirm writes)",
+                    );
+                    ui.selectable_value(
+                        &mut model.ai_permission,
+                        "auto".to_string(),
+                        "Auto (confirm compile/run)",
+                    );
+                    ui.selectable_value(
+                        &mut model.ai_permission,
+                        "full".to_string(),
+                        "Full (allow everything)",
+                    );
+                });
+            ui.weak("Reads and screenshots are always allowed. Writes (joint/motor/program/project changes) ask under Ask; compile/run ask under Ask and Auto.");
+        });
+
+    SettingsAction::None
+}
+
 fn draw_physics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
     ui.heading("Physics domains");
     ui.weak("A disabled domain is not loaded or stepped, and tools report it as disabled in Settings. Turn off heavy domains (thermal, MCU, electronics) on weak hardware and keep the rest.");
@@ -500,6 +627,12 @@ mod tests {
             rendering_quality: RenderingQuality::Medium,
             textured_materials: false,
             domains: DomainToggles::default(),
+            ai_provider: "openai".to_string(),
+            ai_base_url: String::new(),
+            ai_model: String::new(),
+            ai_api_key: String::new(),
+            ai_permission: "ask".to_string(),
+            ai_key_from_env: false,
             profiles: vec![],
             profile_name: String::new(),
             selected_profile: None,

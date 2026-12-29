@@ -1,7 +1,7 @@
 # Engineer — Status
 
 Last updated: 2026-12-26
-Current milestone: **M19 — C++ programming environment** (next; plan in `docs/ROADMAP.md`)
+Current milestone: **M22 — CLI + MCP** (next; M21 agent complete — see `docs/ROADMAP.md`)
 State: M18 complete (incl. Preferences dialog, textured-off default, explorer folders), M19 starting
 
 ## Where we are
@@ -47,13 +47,16 @@ interface, keeping `docs/note.md` as the product specification.
 
 ## In progress
 
-M19 complete (C++ programming: universal motor API, SDK, Programs panel
+M21 complete (internal AI agent: providers, tool loop, desktop tools,
+permission tiers with approval prompt, Agent panel). Next: M22
+(CLI + MCP over the same tool registry).
+
+State: M19 complete (C++ programming: universal motor API, SDK, Programs panel
 with live animation loop, per-URDF control files). M20 complete (C SDK
 over the same transport, C mode in the Programs panel). Python + Rust
 SDKs complete. Controllers/editor rework complete: user-created
 controllers via Explorer wizard, VSCode-style tabs + toolbar, Lucide
-icons, URDF export. Next: M21 (internal AI agent). See `docs/TASKS.md` /
-`docs/ROADMAP.md`.
+icons, URDF export. See `docs/TASKS.md` / `docs/ROADMAP.md`.
 
 ## Next
 
