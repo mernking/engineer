@@ -12,7 +12,7 @@ use egui::{
 };
 use engineer_core::{Project, ThemeTokens};
 
-use crate::layout::{BottomTab, LayoutState, RightTab};
+use crate::layout::{BottomTab, DockPosition, LayoutState, RightTab};
 use crate::panels::console::LogLine;
 use crate::panels::programs::{ProgramCommand, ProgramsView};
 use crate::panels::agent::AgentView;
@@ -286,17 +286,20 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             draw_status_bar(ui, project, &status);
         });
 
-    // Console — bottom panel above the status bar.
-    if ui_state.layout.bottom_open {
-        let inner = Panel::bottom("console")
+    // Dockable panels. Each panel renders on its configured edge with a
+    // header menu (Dock to… / Close). Order matters in egui: outermost
+    // panels first (bottom/status), then sides, central last.
+    if ui_state.layout.console_dock == DockPosition::Bottom && ui_state.layout.bottom_open {
+        let inner = Panel::bottom("console_panel")
             .resizable(true)
             .default_size(ui_state.layout.bottom_height)
-            .size_range(120.0..=500.0)
+            .size_range(120.0..=600.0)
             .show(root_ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
-                    ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
-                    ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Agent, "Agent");
+                draw_dock_header(ui, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Bottom, &mut ui_state.layout.bottom_open, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
+                        ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
+                    });
                 });
                 ui.separator();
                 match ui_state.layout.bottom_tab {
@@ -306,25 +309,92 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
                             output.timeline_command = Some(cmd);
                         }
                     }
-                    BottomTab::Agent => {
-                        let aout = agent::draw_agent(ui, &agent_view, &mut ui_state.agent_input);
-                        output.agent_send = aout.send;
-                        output.agent_stop = aout.stop;
-                        output.agent_approve = aout.approve;
-                        output.agent_deny = aout.deny;
-                    }
                 }
             });
         ui_state.layout.bottom_height = inner.response.rect.height();
     }
 
-    // Scene Explorer — left.
-    if ui_state.layout.left_open {
+    if ui_state.layout.explorer_dock == DockPosition::Bottom && ui_state.layout.left_open {
+        let inner = Panel::bottom("explorer_panel")
+            .resizable(true)
+            .default_size(ui_state.layout.bottom_height)
+            .size_range(140.0..=600.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Scene Explorer", &mut ui_state.layout.explorer_dock, &DockPosition::Bottom, &mut ui_state.layout.left_open, |_ui| {});
+                ui.separator();
+                let (picked, action) = explorer::draw_explorer(ui, project, &selection, &controllers, programs_view.selected.as_str());
+                output.selection_request = picked;
+                output.explorer_action = action;
+            });
+        ui_state.layout.bottom_height = inner.response.rect.height();
+    }
+
+    if ui_state.layout.properties_dock == DockPosition::Bottom && ui_state.layout.right_open {
+        let inner = Panel::bottom("properties_panel")
+            .resizable(true)
+            .default_size(ui_state.layout.bottom_height)
+            .size_range(140.0..=600.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Properties", &mut ui_state.layout.properties_dock, &DockPosition::Bottom, &mut ui_state.layout.right_open, |ui| {
+                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Properties, "Properties");
+                });
+                ui.separator();
+                let props = properties::draw_properties(ui, project, &selection, joint_values, joint_locks, &ik_view);
+                output.joint_edit = props.joint_edit;
+                output.lock_toggle = props.lock_toggle;
+                output.ik_command = props.ik_command;
+            });
+        ui_state.layout.bottom_height = inner.response.rect.height();
+    }
+
+    if ui_state.layout.programs_dock == DockPosition::Bottom && ui_state.layout.right_open {
+        let inner = Panel::bottom("programs_panel")
+            .resizable(true)
+            .default_size(ui_state.layout.bottom_height)
+            .size_range(180.0..=700.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Programs", &mut ui_state.layout.programs_dock, &DockPosition::Bottom, &mut ui_state.layout.right_open, |ui| {
+                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Programs, "Programs");
+                });
+                ui.separator();
+                let pout = programs::draw_programs(ui, &programs_view, &mut ui_state.program_source);
+                output.program_command = pout.command;
+                output.program_source_changed = pout.source_changed;
+                output.program_tab_open = pout.open_tab;
+                output.program_tab_close = pout.close_tab;
+                output.program_tab_activate = pout.activate_tab;
+            });
+        ui_state.layout.bottom_height = inner.response.rect.height();
+    }
+
+    if ui_state.layout.agent_dock == DockPosition::Bottom && ui_state.layout.bottom_open {
+        let inner = Panel::bottom("agent_panel")
+            .resizable(true)
+            .default_size(ui_state.layout.bottom_height)
+            .size_range(160.0..=600.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Agent", &mut ui_state.layout.agent_dock, &DockPosition::Bottom, &mut ui_state.layout.bottom_open, |ui| {
+                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Agent, "Agent");
+                });
+                ui.separator();
+                let aout = agent::draw_agent(ui, &agent_view, &mut ui_state.agent_input);
+                output.agent_send = aout.send;
+                output.agent_stop = aout.stop;
+                output.agent_approve = aout.approve;
+                output.agent_deny = aout.deny;
+            });
+        ui_state.layout.bottom_height = inner.response.rect.height();
+    }
+
+    // Scene Explorer — left edge (unless docked elsewhere).
+    if ui_state.layout.explorer_dock == DockPosition::Left && ui_state.layout.left_open {
         let inner = Panel::left("scene_explorer")
             .resizable(true)
             .default_size(ui_state.layout.left_width)
             .size_range(200.0..=600.0)
             .show(root_ui, |ui| {
+                draw_dock_header(ui, "Scene Explorer", &mut ui_state.layout.explorer_dock, &DockPosition::Left, &mut ui_state.layout.left_open, |_ui| {});
+                ui.separator();
                 let (picked, action) = explorer::draw_explorer(
                     ui,
                     project,
@@ -338,19 +408,55 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         ui_state.layout.left_width = inner.response.rect.width();
     }
 
-    // Properties / Programs — right, tabbed.
-    if ui_state.layout.right_open {
-        let inner = Panel::right("properties")
+    // Properties / Programs / Agent — right edge (unless docked elsewhere).
+    // Shown as tabs when several share the right edge; each keeps its own
+    // dock position in the header menu.
+    let right_panels: Vec<RightTab> = [
+        (RightTab::Properties, ui_state.layout.right_open && ui_state.layout.properties_dock == DockPosition::Right),
+        (RightTab::Programs, ui_state.layout.right_open && ui_state.layout.programs_dock == DockPosition::Right),
+        (RightTab::Agent, ui_state.layout.bottom_open && ui_state.layout.agent_dock == DockPosition::Right),
+    ]
+    .into_iter()
+    .filter(|(_, visible)| *visible)
+    .map(|(tab, _)| tab)
+    .collect();
+    if !right_panels.is_empty() {
+        let shown_tab = if right_panels.contains(&ui_state.layout.right_tab) {
+            ui_state.layout.right_tab
+        } else {
+            right_panels[0]
+        };
+        ui_state.layout.right_tab = shown_tab;
+        let agent_on_right = ui_state.layout.agent_dock == DockPosition::Right && ui_state.layout.bottom_open;
+        let inner = Panel::right("right_dock")
             .resizable(true)
             .default_size(ui_state.layout.right_width)
-            .size_range(240.0..=600.0)
+            .size_range(240.0..=700.0)
             .show(root_ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Properties, "Properties");
-                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Programs, "Programs");
+                    for tab in &right_panels {
+                        let label = match tab {
+                            RightTab::Properties => "Properties",
+                            RightTab::Programs => "Programs",
+                            RightTab::Agent => "Agent",
+                        };
+                        ui.selectable_value(&mut ui_state.layout.right_tab, *tab, label);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let dock = match shown_tab {
+                            RightTab::Properties => &mut ui_state.layout.properties_dock,
+                            RightTab::Programs => &mut ui_state.layout.programs_dock,
+                            RightTab::Agent => &mut ui_state.layout.agent_dock,
+                        };
+                        let open = match shown_tab {
+                            RightTab::Agent => &mut ui_state.layout.bottom_open,
+                            _ => &mut ui_state.layout.right_open,
+                        };
+                        draw_dock_menu(ui, dock, open, DockPosition::Right);
+                    });
                 });
                 ui.separator();
-                match ui_state.layout.right_tab {
+                match shown_tab {
                     RightTab::Properties => {
                         let props = properties::draw_properties(
                             ui,
@@ -376,9 +482,127 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
                         output.program_tab_close = pout.close_tab;
                         output.program_tab_activate = pout.activate_tab;
                     }
+                    RightTab::Agent if agent_on_right => {
+                        let aout = agent::draw_agent(ui, &agent_view, &mut ui_state.agent_input);
+                        output.agent_send = aout.send;
+                        output.agent_stop = aout.stop;
+                        output.agent_approve = aout.approve;
+                        output.agent_deny = aout.deny;
+                    }
+                    RightTab::Agent => {}
                 }
             });
         ui_state.layout.right_width = inner.response.rect.width();
+    }
+
+    // Left-edge Agents (only when docked left, and not shown on the right).
+    if ui_state.layout.agent_dock == DockPosition::Left && ui_state.layout.bottom_open {
+        let inner = Panel::left("agent_panel_left")
+            .resizable(true)
+            .default_size(ui_state.layout.left_width)
+            .size_range(240.0..=700.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Agent", &mut ui_state.layout.agent_dock, &DockPosition::Left, &mut ui_state.layout.bottom_open, |ui| {
+                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Agent, "Agent");
+                });
+                ui.separator();
+                let aout = agent::draw_agent(ui, &agent_view, &mut ui_state.agent_input);
+                output.agent_send = aout.send;
+                output.agent_stop = aout.stop;
+                output.agent_approve = aout.approve;
+                output.agent_deny = aout.deny;
+            });
+        ui_state.layout.left_width = inner.response.rect.width();
+    }
+
+    // Properties/Programs docked left (rendered only when their dock is Left).
+    if ui_state.layout.properties_dock == DockPosition::Left && ui_state.layout.right_open {
+        let inner = Panel::left("properties_panel_left")
+            .resizable(true)
+            .default_size(ui_state.layout.left_width)
+            .size_range(240.0..=700.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Properties", &mut ui_state.layout.properties_dock, &DockPosition::Left, &mut ui_state.layout.right_open, |ui| {
+                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Properties, "Properties");
+                });
+                ui.separator();
+                let props = properties::draw_properties(ui, project, &selection, joint_values, joint_locks, &ik_view);
+                output.joint_edit = props.joint_edit;
+                output.lock_toggle = props.lock_toggle;
+                output.ik_command = props.ik_command;
+            });
+        ui_state.layout.left_width = inner.response.rect.width();
+    }
+
+    if ui_state.layout.programs_dock == DockPosition::Left && ui_state.layout.right_open {
+        let inner = Panel::left("programs_panel_left")
+            .resizable(true)
+            .default_size(ui_state.layout.left_width)
+            .size_range(240.0..=700.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Programs", &mut ui_state.layout.programs_dock, &DockPosition::Left, &mut ui_state.layout.right_open, |ui| {
+                    ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Programs, "Programs");
+                });
+                ui.separator();
+                let pout = programs::draw_programs(ui, &programs_view, &mut ui_state.program_source);
+                output.program_command = pout.command;
+                output.program_source_changed = pout.source_changed;
+                output.program_tab_open = pout.open_tab;
+                output.program_tab_close = pout.close_tab;
+                output.program_tab_activate = pout.activate_tab;
+            });
+        ui_state.layout.left_width = inner.response.rect.width();
+    }
+
+    // Console docked right/left (only when its dock is not Bottom).
+    if ui_state.layout.console_dock == DockPosition::Right && ui_state.layout.bottom_open {
+        let inner = Panel::right("console_panel_right")
+            .resizable(true)
+            .default_size(ui_state.layout.right_width)
+            .size_range(240.0..=700.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Right, &mut ui_state.layout.bottom_open, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
+                        ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
+                    });
+                });
+                ui.separator();
+                match ui_state.layout.bottom_tab {
+                    BottomTab::Console => console::draw_console(ui, log_lines),
+                    BottomTab::Timeline => {
+                        if let Some(cmd) = timeline::draw_timeline(ui, &timeline_view) {
+                            output.timeline_command = Some(cmd);
+                        }
+                    }
+                }
+            });
+        ui_state.layout.right_width = inner.response.rect.width();
+    }
+
+    if ui_state.layout.console_dock == DockPosition::Left && ui_state.layout.bottom_open {
+        let inner = Panel::left("console_panel_left")
+            .resizable(true)
+            .default_size(ui_state.layout.left_width)
+            .size_range(240.0..=700.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Left, &mut ui_state.layout.bottom_open, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
+                        ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
+                    });
+                });
+                ui.separator();
+                match ui_state.layout.bottom_tab {
+                    BottomTab::Console => console::draw_console(ui, log_lines),
+                    BottomTab::Timeline => {
+                        if let Some(cmd) = timeline::draw_timeline(ui, &timeline_view) {
+                            output.timeline_command = Some(cmd);
+                        }
+                    }
+                }
+            });
+        ui_state.layout.left_width = inner.response.rect.width();
     }
 
     // Central panel — the 3D viewport. Must be last.
@@ -387,6 +611,44 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
     });
 
     output
+}
+
+/// Header row for a docked panel: title + tab strip (left) and a dock
+/// menu (right). The menu moves the panel to another edge or closes it.
+fn draw_dock_header(
+    ui: &mut Ui,
+    title: &str,
+    dock: &mut DockPosition,
+    _current: &DockPosition,
+    open: &mut bool,
+    tabs: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.strong(title);
+        tabs(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            draw_dock_menu(ui, dock, open, *_current);
+        });
+    });
+}
+
+/// The "Dock to…" menu button (right-aligned in a panel header).
+fn draw_dock_menu(ui: &mut Ui, dock: &mut DockPosition, open: &mut bool, current: DockPosition) {
+    ui.menu_button("Dock", |ui| {
+        for pos in DockPosition::ALL {
+            let label = format!("Dock {}", pos.label());
+            if ui.selectable_label(*dock == pos, label).clicked() {
+                let _ = current;
+                *dock = pos;
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button("Close panel").clicked() {
+            *open = false;
+            ui.close();
+        }
+    });
 }
 
 /// Draw the viewport image, capture camera input, and float the toolbar.
@@ -558,11 +820,11 @@ pub fn draw_menu_bar(ui: &mut Ui, ui_state: &mut UiState, project: &Project) -> 
                 ui_state.layout.left_open = left;
             }
             let mut right = ui_state.layout.right_open;
-            if ui.checkbox(&mut right, "Properties").changed() {
+            if ui.checkbox(&mut right, "Properties / Programs").changed() {
                 ui_state.layout.right_open = right;
             }
             let mut bottom = ui_state.layout.bottom_open;
-            if ui.checkbox(&mut bottom, "Console").changed() {
+            if ui.checkbox(&mut bottom, "Console / Timeline / Agent").changed() {
                 ui_state.layout.bottom_open = bottom;
             }
             ui.separator();

@@ -9,6 +9,7 @@ pub enum RightTab {
     #[default]
     Properties,
     Programs,
+    Agent,
 }
 
 /// Which tab the bottom panel shows.
@@ -18,7 +19,28 @@ pub enum BottomTab {
     #[default]
     Console,
     Timeline,
-    Agent,
+}
+
+/// Where a panel is docked (which window edge it clings to).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockPosition {
+    Left,
+    #[default]
+    Right,
+    Bottom,
+}
+
+impl DockPosition {
+    pub fn label(self) -> &'static str {
+        match self {
+            DockPosition::Left => "Left",
+            DockPosition::Right => "Right",
+            DockPosition::Bottom => "Bottom",
+        }
+    }
+
+    pub const ALL: [DockPosition; 3] = [DockPosition::Left, DockPosition::Right, DockPosition::Bottom];
 }
 
 /// Interface density: spacing and row height.
@@ -279,6 +301,21 @@ pub struct LayoutState {
     /// Active right-panel tab.
     #[serde(default)]
     pub right_tab: RightTab,
+    /// Dock edge of the Scene Explorer panel.
+    #[serde(default)]
+    pub explorer_dock: DockPosition,
+    /// Dock edge of the Properties panel.
+    #[serde(default)]
+    pub properties_dock: DockPosition,
+    /// Dock edge of the Programs panel.
+    #[serde(default)]
+    pub programs_dock: DockPosition,
+    /// Dock edge of the Agent panel.
+    #[serde(default)]
+    pub agent_dock: DockPosition,
+    /// Dock edge of the Console/Timeline panel.
+    #[serde(default)]
+    pub console_dock: DockPosition,
 }
 
 impl Default for LayoutState {
@@ -292,6 +329,11 @@ impl Default for LayoutState {
             bottom_open: true,
             bottom_tab: BottomTab::Console,
             right_tab: RightTab::Properties,
+            explorer_dock: DockPosition::Left,
+            properties_dock: DockPosition::Right,
+            programs_dock: DockPosition::Right,
+            agent_dock: DockPosition::Right,
+            console_dock: DockPosition::Bottom,
         }
     }
 }
@@ -335,6 +377,11 @@ mod tests {
             bottom_open: true,
             bottom_tab: BottomTab::Timeline,
             right_tab: RightTab::Programs,
+            explorer_dock: DockPosition::Left,
+            properties_dock: DockPosition::Bottom,
+            programs_dock: DockPosition::Right,
+            agent_dock: DockPosition::Right,
+            console_dock: DockPosition::Bottom,
         };
         let json = serde_json::to_string(&state).unwrap();
         let back: LayoutState = serde_json::from_str(&json).unwrap();

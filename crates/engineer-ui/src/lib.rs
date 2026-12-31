@@ -6,8 +6,8 @@ pub mod shell;
 pub mod theme;
 
 pub use layout::{
-    AssistantPrefs, BottomTab, DomainToggles, LayoutState, RenderingQuality, RightTab, UiDensity,
-    UiPreferences,
+    AssistantPrefs, BottomTab, DockPosition, DomainToggles, LayoutState, RenderingQuality, RightTab,
+    UiDensity, UiPreferences,
 };
 pub use panels::programs::{ProgramCommand, ProgramsOutput, ProgramsView};
 pub use panels::explorer::ExplorerAction;

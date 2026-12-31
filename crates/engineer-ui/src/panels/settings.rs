@@ -5,7 +5,7 @@
 //! while the dialog is open); nothing is written back until Apply/OK.
 //! Cancel discards the model.
 
-use egui::{CollapsingHeader, Color32, Grid, RichText, ScrollArea, Slider, Ui};
+use egui::{Color32, Grid, RichText, ScrollArea, Slider, Ui};
 use engineer_core::{MonochromeIntensity, Rgba, ThemeMode, ThemeTokens, DEFAULT_ACCENT_HEX};
 
 use crate::layout::{DomainToggles, RenderingQuality, UiDensity};
@@ -162,12 +162,14 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
         );
     ui.separator();
 
+    // One fixed-width sidebar + one scrolling content column. Sections
+    // always stack vertically (never side-by-side), and every field
+    // fills the content width so pages line up at any window size.
+    let sidebar_width = 180.0;
     ui.horizontal_top(|ui| {
-        // Sidebar. The width is set on this CHILD ui — setting it on the
-        // row ui itself (the old code) squeezed the content area to
-        // ~zero and pushed every preferences page off-layout.
         ui.vertical(|ui| {
-            ui.set_width(160.0);
+            ui.set_width(sidebar_width);
+            ui.set_max_width(sidebar_width);
             ui.weak("WORKSPACE");
             for page in SettingsPage::ALL {
                 if page == SettingsPage::Physics {
@@ -179,12 +181,15 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
                 {
                     continue;
                 }
-                if ui
-                    .selectable_label(model.page == page, page.label())
-                    .clicked()
-                {
-                    model.page = page;
-                }
+                ui.scope(|ui| {
+                    ui.set_width(sidebar_width);
+                    if ui
+                        .selectable_label(model.page == page, page.label())
+                        .clicked()
+                    {
+                        model.page = page;
+                    }
+                });
             }
         });
 
@@ -195,6 +200,7 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
             .id_salt("settings_content")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 let page_action = match model.page {
                     SettingsPage::General => draw_general_page(ui, model),
                     SettingsPage::Layout => draw_layout_page(ui, model),
@@ -237,16 +243,27 @@ pub fn draw_settings(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
     action
 }
 
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(4.0);
+    ui.strong(title);
+    ui.separator();
+    ui.add_space(2.0);
+}
+
 fn draw_general_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
     let mut action = SettingsAction::None;
 
-    CollapsingHeader::new("Appearance")
-        .default_open(true)
-        .show(ui, |ui| {
+    ui.vertical(|ui| {
+        ui.heading("General");
+        ui.add_space(2.0);
+
+        section(ui, "Appearance");
+        {
             let preview = model.preview_tokens();
+            let width = ui.available_width().max(200.0);
             Grid::new("appearance_grid")
                 .num_columns(2)
-                .spacing([20.0, 8.0])
+                .spacing([20.0, 10.0])
                 .show(ui, |ui| {
                     ui.label("Theme mode");
                     egui::ComboBox::from_id_salt("theme_mode")
@@ -261,7 +278,7 @@ fn draw_general_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
                     ui.label("Accent color");
                     let mut hex = model.accent_hex.clone();
                     let response =
-                        ui.add(egui::TextEdit::singleline(&mut hex).hint_text("#rrggbb"));
+                        ui.add(egui::TextEdit::singleline(&mut hex).hint_text("#rrggbb").desired_width(width - 180.0));
                     if response.changed() && Rgba::from_hex(&hex).is_ok() {
                         model.accent_hex = hex;
                     }
@@ -319,16 +336,17 @@ fn draw_general_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
                         });
                     ui.end_row();
                 });
-        });
+        }
 
-    CollapsingHeader::new(format!("Profiles ({} saved)", model.profiles.len()))
-        .default_open(true)
-        .show(ui, |ui| {
+        ui.add_space(6.0);
+        ui.separator();
+        section(ui, &format!("Profiles ({} saved)", model.profiles.len()));
+        {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut model.profile_name)
                         .hint_text("Name this setup")
-                        .desired_width(200.0),
+                        .desired_width(220.0),
                 );
                 let name = model.profile_name.trim().to_string();
                 if ui
@@ -352,11 +370,12 @@ fn draw_general_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
                     action = SettingsAction::LoadProfile(name);
                 }
             }
-        });
+        }
 
-    CollapsingHeader::new("Project appearance")
-        .default_open(true)
-        .show(ui, |ui| {
+        ui.add_space(6.0);
+        ui.separator();
+        section(ui, "Project appearance");
+        {
             ui.checkbox(
                 &mut model.use_project_appearance,
                 "Use project appearance (theme, accent, intensity)",
@@ -366,7 +385,8 @@ fn draw_general_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
             } else {
                 ui.weak("On Apply/OK these appearance settings are saved as the application appearance. Turn the override on to save them to this project instead.");
             }
-        });
+        }
+    });
 
     action
 }
@@ -374,12 +394,15 @@ fn draw_general_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
 fn draw_layout_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
     let mut action = SettingsAction::None;
 
-    CollapsingHeader::new("Interface density")
-        .default_open(true)
-        .show(ui, |ui| {
+    ui.vertical(|ui| {
+        ui.heading("Layout");
+        ui.add_space(2.0);
+
+        section(ui, "Interface density");
+        {
             Grid::new("layout_grid")
                 .num_columns(2)
-                .spacing([20.0, 8.0])
+                .spacing([20.0, 10.0])
                 .show(ui, |ui| {
                     ui.label("Density");
                     egui::ComboBox::from_id_salt("density")
@@ -395,30 +418,36 @@ fn draw_layout_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
                         });
                     ui.end_row();
                 });
-        });
+        }
 
-    CollapsingHeader::new("Panels")
-        .default_open(true)
-        .show(ui, |ui| {
-            ui.checkbox(&mut model.panel_left, "Scene Explorer (left)");
-            ui.checkbox(&mut model.panel_right, "Properties (right)");
-            ui.checkbox(&mut model.panel_bottom, "Console / Timeline (bottom)");
+        ui.add_space(6.0);
+        ui.separator();
+        section(ui, "Panels");
+        {
+            ui.checkbox(&mut model.panel_left, "Scene Explorer");
+            ui.checkbox(&mut model.panel_right, "Properties / Programs");
+            ui.checkbox(&mut model.panel_bottom, "Console / Timeline / Agent");
             ui.add_space(4.0);
+            ui.weak("Tip: every panel's header has a Dock menu — drag panels to the left, right, or bottom edge from there.");
             if ui.button("Reset layout to defaults").clicked() {
                 action = SettingsAction::ResetLayout;
             }
-        });
+        }
+    });
 
     action
 }
 
 fn draw_graphics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
-    CollapsingHeader::new("Viewport")
-        .default_open(true)
-        .show(ui, |ui| {
+    ui.vertical(|ui| {
+        ui.heading("Graphics");
+        ui.add_space(2.0);
+
+        section(ui, "Viewport");
+        {
             Grid::new("graphics_grid")
                 .num_columns(2)
-                .spacing([20.0, 8.0])
+                .spacing([20.0, 10.0])
                 .show(ui, |ui| {
                     ui.label("Grid contrast");
                     ui.add(Slider::new(&mut model.grid_contrast, 0.2..=1.5).suffix("x"));
@@ -451,7 +480,8 @@ fn draw_graphics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction 
                     ui.end_row();
                 });
             ui.weak("Off by default: links render as flat grayscale boxes. Turn on to use each URDF material's color.");
-        });
+        }
+    });
 
     // The ResetLayout action is produced on the Layout page; Graphics has
     // no page-level actions beyond direct model edits.
@@ -459,82 +489,92 @@ fn draw_graphics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction 
 }
 
 fn draw_assistant_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
-    CollapsingHeader::new("AI provider")
-        .default_open(true)
-        .show(ui, |ui| {
-            Grid::new("ai_grid")
-                .num_columns(2)
-                .spacing([20.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label("Provider");
-                    let provider_label = match model.ai_provider.as_str() {
-                        "anthropic" => "Anthropic (Messages API)",
-                        _ => "OpenAI-compatible",
-                    };
-                    egui::ComboBox::from_id_salt("ai_provider")
-                        .selected_text(provider_label)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut model.ai_provider,
-                                "openai".to_string(),
-                                "OpenAI-compatible",
-                            );
-                            ui.selectable_value(
-                                &mut model.ai_provider,
-                                "anthropic".to_string(),
-                                "Anthropic (Messages API)",
-                            );
-                        });
-                    ui.end_row();
+    // Sections stack vertically (never side-by-side) and every field
+    // fills the content width, matching the other preferences pages.
+    ui.vertical(|ui| {
+        ui.heading("Assistant");
+        ui.add_space(2.0);
+        ui.weak("The internal AI agent works in the Agent tab (right panel by default). It can list robots, move joints/motors, solve IK, and read/write/compile/run controller programs.");
+        ui.add_space(8.0);
 
-                    ui.label("Base URL");
-                    let hint = if model.ai_provider == "anthropic" {
-                        "https://api.anthropic.com"
-                    } else {
-                        "https://api.openai.com/v1"
-                    };
-                    ui.add(
-                        egui::TextEdit::singleline(&mut model.ai_base_url)
-                            .hint_text(hint)
-                            .desired_width(320.0),
-                    );
-                    ui.end_row();
+        ui.strong("AI provider");
+        ui.separator();
+        let width = ui.available_width().max(200.0);
+        egui::Grid::new("ai_grid")
+            .num_columns(2)
+            .spacing([20.0, 10.0])
+            .show(ui, |ui| {
+                ui.label("Provider");
+                let provider_label = match model.ai_provider.as_str() {
+                    "anthropic" => "Anthropic (Messages API)",
+                    _ => "OpenAI-compatible",
+                };
+                egui::ComboBox::from_id_salt("ai_provider")
+                    .selected_text(provider_label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut model.ai_provider,
+                            "openai".to_string(),
+                            "OpenAI-compatible",
+                        );
+                        ui.selectable_value(
+                            &mut model.ai_provider,
+                            "anthropic".to_string(),
+                            "Anthropic (Messages API)",
+                        );
+                    });
+                ui.end_row();
 
-                    ui.label("Model");
-                    let hint = if model.ai_provider == "anthropic" {
-                        "claude-sonnet-4-5"
-                    } else {
-                        "gpt-4o-mini"
-                    };
-                    ui.add(
-                        egui::TextEdit::singleline(&mut model.ai_model)
-                            .hint_text(hint)
-                            .desired_width(320.0),
-                    );
-                    ui.end_row();
-
-                    ui.label("API key");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut model.ai_api_key)
-                            .password(true)
-                            .hint_text("sk-...")
-                            .desired_width(320.0),
-                    );
-                    ui.end_row();
-                });
-            if model.ai_key_from_env {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "ENGINEER_AI_API_KEY is set in the environment and overrides this field.",
+                ui.label("Base URL");
+                let hint = if model.ai_provider == "anthropic" {
+                    "https://api.anthropic.com"
+                } else {
+                    "https://api.openai.com/v1"
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut model.ai_base_url)
+                        .hint_text(hint)
+                        .desired_width(width - 180.0),
                 );
-            }
-            ui.weak("Stored in plaintext in ui_prefs.json on this machine (never in project files). Prefer the ENGINEER_AI_API_KEY env var on shared machines.");
-            ui.weak("OpenAI-compatible covers OpenAI, OpenRouter, Ollama, vLLM and similar /chat/completions endpoints.");
-        });
+                ui.end_row();
 
-    CollapsingHeader::new("Permissions")
-        .default_open(true)
-        .show(ui, |ui| {
+                ui.label("Model");
+                let hint = if model.ai_provider == "anthropic" {
+                    "claude-sonnet-4-5"
+                } else {
+                    "gpt-4o-mini"
+                };
+                ui.add(
+                    egui::TextEdit::singleline(&mut model.ai_model)
+                        .hint_text(hint)
+                        .desired_width(width - 180.0),
+                );
+                ui.end_row();
+
+                ui.label("API key");
+                ui.add(
+                    egui::TextEdit::singleline(&mut model.ai_api_key)
+                        .password(true)
+                        .hint_text("sk-...")
+                        .desired_width(width - 180.0),
+                );
+                ui.end_row();
+            });
+        if model.ai_key_from_env {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "ENGINEER_AI_API_KEY is set in the environment and overrides this field.",
+            );
+        }
+        ui.weak("Stored in plaintext in ui_prefs.json on this machine (never in project files). Prefer the ENGINEER_AI_API_KEY env var on shared machines.");
+        ui.weak("OpenAI-compatible covers OpenAI, OpenRouter, Ollama, vLLM and similar /chat/completions endpoints.");
+        ui.add_space(10.0);
+        ui.separator();
+
+        ui.strong("Permissions");
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Confirmation mode");
             let label = match model.ai_permission.as_str() {
                 "auto" => "Auto (confirm compile/run)",
                 "full" => "Full (allow everything)",
@@ -559,8 +599,9 @@ fn draw_assistant_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction
                         "Full (allow everything)",
                     );
                 });
-            ui.weak("Reads and screenshots are always allowed. Writes (joint/motor/program/project changes) ask under Ask; compile/run ask under Ask and Auto.");
         });
+        ui.weak("Reads are always allowed. Writes (joint/motor/program/project changes) ask under Ask; compile/run ask under Ask and Auto. Gated calls pause with an Approve/Deny prompt in the Agent panel.");
+    });
 
     SettingsAction::None
 }
