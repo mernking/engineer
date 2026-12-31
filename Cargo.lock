@@ -2392,6 +2392,7 @@ name = "engineer-agent"
 version = "0.1.0"
 dependencies = [
  "engineer-core",
+ "glam",
  "serde",
  "serde_json",
  "ureq",

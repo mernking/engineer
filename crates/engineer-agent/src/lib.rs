@@ -8,9 +8,12 @@
 //! (Ask/Auto/Full) before executing, and tools touching a disabled
 //! physics domain return a structured "disabled" result.
 
+pub mod headless;
 pub mod providers;
 pub mod run;
 pub mod tools;
+
+pub use headless::{HeadlessSession, execute_headless, link_pose};
 
 pub use providers::{AnthropicProvider, HttpTransport, OpenAiCompatProvider, UreqTransport};
 pub use run::{AgentEvent, ToolRequest, run_loop};

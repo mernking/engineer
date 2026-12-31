@@ -8,6 +8,7 @@ description = "Internal AI agent: LLM providers + tool-calling loop over the Eng
 
 [dependencies]
 engineer-core.workspace = true
+glam = "0.33"
 serde.workspace = true
 serde_json.workspace = true
 ureq = { version = "3", features = ["json"] }
