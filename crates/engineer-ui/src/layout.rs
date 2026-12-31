@@ -43,6 +43,36 @@ impl DockPosition {
     pub const ALL: [DockPosition; 3] = [DockPosition::Left, DockPosition::Right, DockPosition::Bottom];
 }
 
+/// Identity of a dockable panel (drag payload + dock assignment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DockPanelId {
+    Explorer,
+    Properties,
+    Programs,
+    Agent,
+    Console,
+}
+
+impl DockPanelId {
+    pub const ALL: [DockPanelId; 5] = [
+        DockPanelId::Explorer,
+        DockPanelId::Properties,
+        DockPanelId::Programs,
+        DockPanelId::Agent,
+        DockPanelId::Console,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DockPanelId::Explorer => "Scene Explorer",
+            DockPanelId::Properties => "Properties",
+            DockPanelId::Programs => "Programs",
+            DockPanelId::Agent => "Agent",
+            DockPanelId::Console => "Console / Timeline",
+        }
+    }
+}
+
 /// Interface density: spacing and row height.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -344,6 +374,28 @@ impl LayoutState {
     pub const DEFAULT_RIGHT_WIDTH: f32 = 320.0;
     pub const DEFAULT_BOTTOM_HEIGHT: f32 = 200.0;
 
+    /// Current dock edge of a panel.
+    pub fn dock_of(&self, panel: DockPanelId) -> DockPosition {
+        match panel {
+            DockPanelId::Explorer => self.explorer_dock,
+            DockPanelId::Properties => self.properties_dock,
+            DockPanelId::Programs => self.programs_dock,
+            DockPanelId::Agent => self.agent_dock,
+            DockPanelId::Console => self.console_dock,
+        }
+    }
+
+    /// Move a panel to a dock edge.
+    pub fn set_dock(&mut self, panel: DockPanelId, dock: DockPosition) {
+        match panel {
+            DockPanelId::Explorer => self.explorer_dock = dock,
+            DockPanelId::Properties => self.properties_dock = dock,
+            DockPanelId::Programs => self.programs_dock = dock,
+            DockPanelId::Agent => self.agent_dock = dock,
+            DockPanelId::Console => self.console_dock = dock,
+        }
+    }
+
     /// Clamp all dimensions to sensible bounds.
     pub fn clamp(mut self) -> Self {
         self.left_width = self.left_width.clamp(200.0, 600.0);
@@ -407,6 +459,25 @@ mod tests {
         let json = serde_json::to_string(&clamped).unwrap();
         let back: UiPreferences = serde_json::from_str(&json).unwrap();
         assert_eq!(clamped, back);
+    }
+
+    #[test]
+    fn dock_assignments_round_trip_and_map_per_panel() {
+        let mut state = LayoutState::default();
+        assert_eq!(state.dock_of(DockPanelId::Explorer), DockPosition::Left);
+        assert_eq!(state.dock_of(DockPanelId::Agent), DockPosition::Right);
+        assert_eq!(state.dock_of(DockPanelId::Console), DockPosition::Bottom);
+
+        state.set_dock(DockPanelId::Agent, DockPosition::Bottom);
+        state.set_dock(DockPanelId::Explorer, DockPosition::Right);
+        assert_eq!(state.dock_of(DockPanelId::Agent), DockPosition::Bottom);
+        assert_eq!(state.dock_of(DockPanelId::Explorer), DockPosition::Right);
+        // Other panels untouched.
+        assert_eq!(state.dock_of(DockPanelId::Properties), DockPosition::Right);
+
+        let json = serde_json::to_string(&state).unwrap();
+        let back: LayoutState = serde_json::from_str(&json).unwrap();
+        assert_eq!(state, back);
     }
 
     #[test]

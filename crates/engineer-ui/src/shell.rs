@@ -12,7 +12,7 @@ use egui::{
 };
 use engineer_core::{Project, ThemeTokens};
 
-use crate::layout::{BottomTab, DockPosition, LayoutState, RightTab};
+use crate::layout::{BottomTab, DockPanelId, DockPosition, LayoutState, RightTab};
 use crate::panels::console::LogLine;
 use crate::panels::programs::{ProgramCommand, ProgramsView};
 use crate::panels::agent::AgentView;
@@ -295,7 +295,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.bottom_height)
             .size_range(120.0..=600.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Bottom, &mut ui_state.layout.bottom_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Console, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Bottom, &mut ui_state.layout.bottom_open, |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
                         ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
@@ -320,7 +320,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.bottom_height)
             .size_range(140.0..=600.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Scene Explorer", &mut ui_state.layout.explorer_dock, &DockPosition::Bottom, &mut ui_state.layout.left_open, |_ui| {});
+                draw_dock_header(ui, DockPanelId::Explorer, "Scene Explorer", &mut ui_state.layout.explorer_dock, &DockPosition::Bottom, &mut ui_state.layout.left_open, |_ui| {});
                 ui.separator();
                 let (picked, action) = explorer::draw_explorer(ui, project, &selection, &controllers, programs_view.selected.as_str());
                 output.selection_request = picked;
@@ -335,7 +335,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.bottom_height)
             .size_range(140.0..=600.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Properties", &mut ui_state.layout.properties_dock, &DockPosition::Bottom, &mut ui_state.layout.right_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Properties, "Properties", &mut ui_state.layout.properties_dock, &DockPosition::Bottom, &mut ui_state.layout.right_open, |ui| {
                     ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Properties, "Properties");
                 });
                 ui.separator();
@@ -353,7 +353,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.bottom_height)
             .size_range(180.0..=700.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Programs", &mut ui_state.layout.programs_dock, &DockPosition::Bottom, &mut ui_state.layout.right_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Programs, "Programs", &mut ui_state.layout.programs_dock, &DockPosition::Bottom, &mut ui_state.layout.right_open, |ui| {
                     ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Programs, "Programs");
                 });
                 ui.separator();
@@ -373,7 +373,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.bottom_height)
             .size_range(160.0..=600.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Agent", &mut ui_state.layout.agent_dock, &DockPosition::Bottom, &mut ui_state.layout.bottom_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Agent, "Agent", &mut ui_state.layout.agent_dock, &DockPosition::Bottom, &mut ui_state.layout.bottom_open, |ui| {
                     ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Agent, "Agent");
                 });
                 ui.separator();
@@ -393,7 +393,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.left_width)
             .size_range(200.0..=600.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Scene Explorer", &mut ui_state.layout.explorer_dock, &DockPosition::Left, &mut ui_state.layout.left_open, |_ui| {});
+                draw_dock_header(ui, DockPanelId::Explorer, "Scene Explorer", &mut ui_state.layout.explorer_dock, &DockPosition::Left, &mut ui_state.layout.left_open, |_ui| {});
                 ui.separator();
                 let (picked, action) = explorer::draw_explorer(
                     ui,
@@ -435,12 +435,16 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .show(root_ui, |ui| {
                 ui.horizontal(|ui| {
                     for tab in &right_panels {
-                        let label = match tab {
-                            RightTab::Properties => "Properties",
-                            RightTab::Programs => "Programs",
-                            RightTab::Agent => "Agent",
+                        let (label, panel) = match tab {
+                            RightTab::Properties => ("Properties", DockPanelId::Properties),
+                            RightTab::Programs => ("Programs", DockPanelId::Programs),
+                            RightTab::Agent => ("Agent", DockPanelId::Agent),
                         };
-                        ui.selectable_value(&mut ui_state.layout.right_tab, *tab, label);
+                        // Tabs are drag handles for their panels: drag a
+                        // tab to an edge strip to dock that panel there.
+                        let resp = ui.selectable_value(&mut ui_state.layout.right_tab, *tab, label);
+                        resp.on_hover_cursor(egui::CursorIcon::Grab)
+                            .dnd_set_drag_payload(PanelDrag { panel });
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let dock = match shown_tab {
@@ -502,7 +506,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.left_width)
             .size_range(240.0..=700.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Agent", &mut ui_state.layout.agent_dock, &DockPosition::Left, &mut ui_state.layout.bottom_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Agent, "Agent", &mut ui_state.layout.agent_dock, &DockPosition::Left, &mut ui_state.layout.bottom_open, |ui| {
                     ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Agent, "Agent");
                 });
                 ui.separator();
@@ -522,7 +526,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.left_width)
             .size_range(240.0..=700.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Properties", &mut ui_state.layout.properties_dock, &DockPosition::Left, &mut ui_state.layout.right_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Properties, "Properties", &mut ui_state.layout.properties_dock, &DockPosition::Left, &mut ui_state.layout.right_open, |ui| {
                     ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Properties, "Properties");
                 });
                 ui.separator();
@@ -540,7 +544,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.left_width)
             .size_range(240.0..=700.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Programs", &mut ui_state.layout.programs_dock, &DockPosition::Left, &mut ui_state.layout.right_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Programs, "Programs", &mut ui_state.layout.programs_dock, &DockPosition::Left, &mut ui_state.layout.right_open, |ui| {
                     ui.selectable_value(&mut ui_state.layout.right_tab, RightTab::Programs, "Programs");
                 });
                 ui.separator();
@@ -561,7 +565,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.right_width)
             .size_range(240.0..=700.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Right, &mut ui_state.layout.bottom_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Console, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Right, &mut ui_state.layout.bottom_open, |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
                         ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
@@ -586,7 +590,7 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
             .default_size(ui_state.layout.left_width)
             .size_range(240.0..=700.0)
             .show(root_ui, |ui| {
-                draw_dock_header(ui, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Left, &mut ui_state.layout.bottom_open, |ui| {
+                draw_dock_header(ui, DockPanelId::Console, "Console / Timeline", &mut ui_state.layout.console_dock, &DockPosition::Left, &mut ui_state.layout.bottom_open, |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Console, "Console");
                         ui.selectable_value(&mut ui_state.layout.bottom_tab, BottomTab::Timeline, "Timeline");
@@ -610,13 +614,92 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         draw_viewport(ui, viewport_texture, view_state, &mut output);
     });
 
+    // While a panel is being dragged by its header, show translucent
+    // drop strips on the three dockable edges and apply the drop.
+    draw_dock_drop_strips(root_ui, &mut ui_state.layout);
+
     output
 }
 
-/// Header row for a docked panel: title + tab strip (left) and a dock
-/// menu (right). The menu moves the panel to another edge or closes it.
+/// Drag payload carried by panel headers/tabs.
+#[derive(Clone, Copy, Debug)]
+struct PanelDrag {
+    panel: DockPanelId,
+}
+
+/// One drop-strip edge while dragging.
+fn draw_dock_drop_strips(root_ui: &mut Ui, layout: &mut LayoutState) {
+    let Some(dragged) = egui::DragAndDrop::payload::<PanelDrag>(root_ui.ctx()).map(|p| p.panel)
+    else {
+        return;
+    };
+    let screen = root_ui.ctx().viewport_rect();
+    let strip = 28.0;
+    let pointer = root_ui.ctx().pointer_interact_pos();
+    let released = root_ui.input(|i| i.pointer.any_released());
+
+    let edges: [(Rect, DockPosition); 3] = [
+        (
+            Rect::from_min_size(screen.min, egui::vec2(strip, screen.height())),
+            DockPosition::Left,
+        ),
+        (
+            Rect::from_min_size(
+                egui::pos2(screen.max.x - strip, screen.min.y),
+                egui::vec2(strip, screen.height()),
+            ),
+            DockPosition::Right,
+        ),
+        (
+            Rect::from_min_size(
+                egui::pos2(screen.min.x, screen.max.y - strip),
+                egui::vec2(screen.width(), strip),
+            ),
+            DockPosition::Bottom,
+        ),
+    ];
+
+    let mut dropped: Option<DockPosition> = None;
+    for (rect, pos) in edges {
+        let hovered = pointer.map(|p| rect.contains(p)).unwrap_or(false);
+        let mut fill = root_ui.visuals().selection.bg_fill;
+        if !hovered {
+            fill[3] = 70;
+        }
+        root_ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, fill);
+        // Edge labels so the drop targets read clearly.
+        let label = pos.label();
+        let text_pos = rect.center();
+        root_ui.painter().text(
+            text_pos,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            root_ui.visuals().strong_text_color(),
+        );
+        if hovered && released {
+            dropped = Some(pos);
+        }
+    }
+
+    if let Some(pos) = dropped {
+        layout.set_dock(dragged, pos);
+        // Re-open the panel if it was closed (dragging implies intent).
+        match dragged {
+            DockPanelId::Explorer => layout.left_open = true,
+            DockPanelId::Properties | DockPanelId::Programs => layout.right_open = true,
+            DockPanelId::Agent | DockPanelId::Console => layout.bottom_open = true,
+        }
+    }
+}
+
+/// Header row for a docked panel: draggable title + tab strip (left)
+/// and a dock menu (right). Dragging the title (or a tab) by its header
+/// shows edge drop-strips; dropping docks the panel on that edge. The
+/// menu remains as an alternative to dragging.
 fn draw_dock_header(
     ui: &mut Ui,
+    panel: DockPanelId,
     title: &str,
     dock: &mut DockPosition,
     _current: &DockPosition,
@@ -624,8 +707,11 @@ fn draw_dock_header(
     tabs: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
-        ui.strong(title);
-        tabs(ui);
+        // Title is the drag handle (cursor changes to Grab while hovered).
+        let resp = ui.label(title).on_hover_cursor(egui::CursorIcon::Grab);
+        resp.dnd_set_drag_payload(PanelDrag { panel });
+        let tabs_scope = |ui: &mut Ui| tabs(ui);
+        tabs_scope(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             draw_dock_menu(ui, dock, open, *_current);
         });
