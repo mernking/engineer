@@ -22,8 +22,8 @@ pub use ik::{IkConfig, IkError, IkResult, solve_position as solve_ik_position};
 pub use mesh::{MeshData, MeshError, load_mesh, load_mesh_bytes};
 pub use motor::MotorState;
 pub use programming::{
-    BuildOutcome, Runtime as ProgrammingRuntime, SourceLanguage, build_program, find_compiler,
-    find_on_path,
+    BuildOutcome, RunOutcome, Runtime as ProgrammingRuntime, SourceLanguage, build_program,
+    find_compiler, find_on_path, run_program_bounded,
 };
 pub use project::{Appearance, Project, ProjectError, SCHEMA_VERSION};
 pub use raycast::{PickHit, pick_link};

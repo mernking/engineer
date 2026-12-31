@@ -7,8 +7,10 @@
 //! testable headless and reusable by the desktop, CLI, and agent.
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -31,6 +33,28 @@ impl SourceLanguage {
             SourceLanguage::C => "C",
             SourceLanguage::Python => "Python",
             SourceLanguage::Rust => "Rust",
+        }
+    }
+
+    /// Parse a language name/extension ("cpp", "c++", "c", "py", "python",
+    /// "rs", "rust"). Unknown names map to C++ so callers that already
+    /// validated the CLI flag stay total.
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "c" | "h" => SourceLanguage::C,
+            "py" | "python" | "python3" => SourceLanguage::Python,
+            "rs" | "rust" => SourceLanguage::Rust,
+            _ => SourceLanguage::Cpp,
+        }
+    }
+
+    /// Detect the language from a file extension.
+    pub fn from_path(path: &Path) -> Self {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("c") => SourceLanguage::C,
+            Some("py") => SourceLanguage::Python,
+            Some("rs") => SourceLanguage::Rust,
+            _ => SourceLanguage::Cpp,
         }
     }
 
@@ -191,6 +215,88 @@ pub fn build_program(
             compiler: compiler_name,
         },
     }
+}
+
+/// Result of a bounded headless program run (CLI/MCP path).
+#[derive(Clone, Debug)]
+pub struct RunOutcome {
+    pub exit_code: i32,
+    /// True when the child was killed at the wall-clock bound.
+    pub timed_out: bool,
+    /// Final joint positions, keyed `"{robot}/{joint}"`.
+    pub joint_values: HashMap<String, f32>,
+    /// Program log lines (`log` command), in order.
+    pub logs: Vec<String>,
+    /// Simulated seconds advanced by the host runtime.
+    pub sim_time: f64,
+}
+
+/// Run a compiled program headlessly against `robots` for at most
+/// `budget` wall-clock seconds (killed on expiry), stepping the host
+/// runtime at `dt` per answered request plus on a coarse timer loop.
+/// This is the synchronous counterpart of the desktop's live runner:
+/// same protocol, same `Runtime`, no renderer.
+pub fn run_program_bounded(
+    exe: &Path,
+    robots: Vec<Robot>,
+    budget: Duration,
+) -> Result<RunOutcome, String> {
+    let mut child = Command::new(exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+    let mut stdin = child.stdin.take().ok_or("child stdin unavailable")?;
+    let stdout = child.stdout.take().ok_or("child stdout unavailable")?;
+    let mut reader = BufReader::new(stdout);
+
+    let mut runtime = Runtime::new(robots);
+    let deadline = Instant::now() + budget;
+    let mut timed_out = false;
+    let mut line = String::new();
+
+    loop {
+        if Instant::now() >= deadline {
+            timed_out = true;
+            let _ = child.kill();
+            break;
+        }
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break, // EOF: child exited
+            Ok(_) => {}
+            Err(e) => return Err(format!("reading program output: {e}")),
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let response = runtime.handle_line(trimmed);
+        runtime.step(1.0 / 60.0);
+        if writeln!(stdin, "{response}").is_err() || stdin.flush().is_err() {
+            let _ = child.kill();
+            break;
+        }
+        // Poll for exit between lines so a silent looping program still
+        // hits the deadline instead of blocking forever on read_line.
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+    }
+
+    let exit_code = match child.wait() {
+        Ok(status) => status.code().unwrap_or(-1),
+        Err(_) => -1,
+    };
+    let logs = runtime.take_logs();
+    Ok(RunOutcome {
+        exit_code,
+        timed_out,
+        joint_values: runtime.joint_values(),
+        logs,
+        sim_time: runtime.time(),
+    })
 }
 
 fn capture_output(command: &mut Command) -> (bool, String) {
@@ -825,5 +931,41 @@ mod tests {
         assert!(!out.success);
         assert!(out.diagnostics.contains("error"), "diagnostics: {}", out.diagnostics);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bounded_run_times_out_and_reports_moved_joints() {
+        if find_compiler(SourceLanguage::Python).is_none() {
+            return;
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source = root.join("examples/programs/demo_arm.py");
+        let out_dir = std::env::temp_dir().join("engineer-bounded-run-test");
+        let built = build_program(
+            SourceLanguage::Python,
+            &source,
+            &out_dir,
+            &root.join("sdk/python"),
+        );
+        assert!(built.success, "diagnostics: {}", built.diagnostics);
+        let exe = built.output_path.expect("built program");
+
+        let urdf = root.join("examples/robots/sample_arm.urdf");
+        let robot = crate::urdf::import_file(&urdf).expect("sample arm imports").robot;
+        let outcome = run_program_bounded(
+            &exe,
+            vec![robot],
+            std::time::Duration::from_millis(1500),
+        )
+        .expect("bounded run completes");
+        assert!(outcome.timed_out, "looping demo must be killed at the bound: {outcome:?}");
+        let moved = outcome
+            .joint_values
+            .values()
+            .filter(|v| v.abs() > 0.05)
+            .count();
+        assert!(moved >= 1, "demo should move joints, got {:?}", outcome.joint_values);
+        assert!(outcome.sim_time > 0.0, "sim clock should advance");
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 }
