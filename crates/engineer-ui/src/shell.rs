@@ -408,6 +408,28 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
         ui_state.layout.left_width = inner.response.rect.width();
     }
 
+    // Scene Explorer docked right (shares the edge as its own panel).
+    if ui_state.layout.explorer_dock == DockPosition::Right && ui_state.layout.left_open {
+        let inner = Panel::right("explorer_panel_right")
+            .resizable(true)
+            .default_size(ui_state.layout.right_width)
+            .size_range(240.0..=700.0)
+            .show(root_ui, |ui| {
+                draw_dock_header(ui, DockPanelId::Explorer, "Scene Explorer", &mut ui_state.layout.explorer_dock, &DockPosition::Right, &mut ui_state.layout.left_open, |_ui| {});
+                ui.separator();
+                let (picked, action) = explorer::draw_explorer(
+                    ui,
+                    project,
+                    &selection,
+                    &controllers,
+                    programs_view.selected.as_str(),
+                );
+                output.selection_request = picked;
+                output.explorer_action = action;
+            });
+        ui_state.layout.right_width = inner.response.rect.width();
+    }
+
     // Properties / Programs / Agent — right edge (unless docked elsewhere).
     // Shown as tabs when several share the right edge; each keeps its own
     // dock position in the header menu.
@@ -440,11 +462,10 @@ pub fn draw_shell(root_ui: &mut Ui, ui_state: &mut UiState, frame: ShellFrame<'_
                             RightTab::Programs => ("Programs", DockPanelId::Programs),
                             RightTab::Agent => ("Agent", DockPanelId::Agent),
                         };
-                        // Tabs are drag handles for their panels: drag a
-                        // tab to an edge strip to dock that panel there.
-                        let resp = ui.selectable_value(&mut ui_state.layout.right_tab, *tab, label);
-                        resp.on_hover_cursor(egui::CursorIcon::Grab)
-                            .dnd_set_drag_payload(PanelDrag { panel });
+                        // A small grip before each tab starts that panel's
+                        // drag (the tab itself still selects on click).
+                        draw_drag_handle(ui, panel);
+                        ui.selectable_value(&mut ui_state.layout.right_tab, *tab, label);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let dock = match shown_tab {
@@ -693,10 +714,10 @@ fn draw_dock_drop_strips(root_ui: &mut Ui, layout: &mut LayoutState) {
     }
 }
 
-/// Header row for a docked panel: draggable title + tab strip (left)
-/// and a dock menu (right). Dragging the title (or a tab) by its header
-/// shows edge drop-strips; dropping docks the panel on that edge. The
-/// menu remains as an alternative to dragging.
+/// Header row for a docked panel: drag handle + title + tab strip
+/// (left) and a dock menu (right). Dragging the handle (✥ glyph area)
+/// by its header shows edge drop-strips; dropping docks the panel on
+/// that edge. The menu remains as an alternative to dragging.
 fn draw_dock_header(
     ui: &mut Ui,
     panel: DockPanelId,
@@ -707,15 +728,41 @@ fn draw_dock_header(
     tabs: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
-        // Title is the drag handle (cursor changes to Grab while hovered).
-        let resp = ui.label(title).on_hover_cursor(egui::CursorIcon::Grab);
-        resp.dnd_set_drag_payload(PanelDrag { panel });
+        draw_drag_handle(ui, panel);
+        ui.strong(title);
         let tabs_scope = |ui: &mut Ui| tabs(ui);
         tabs_scope(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             draw_dock_menu(ui, dock, open, *_current);
         });
     });
+}
+
+/// Small grip widget that starts a panel drag. Uses an explicit
+/// `Sense::drag` rect (Labels have no drag sense, so
+/// `dnd_set_drag_payload` on them never fires — the original bug).
+fn draw_drag_handle(ui: &mut Ui, panel: DockPanelId) {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(14.0, 16.0),
+        egui::Sense::drag(),
+    );
+    // Grip dots.
+    let painter = ui.painter();
+    let color = ui.visuals().weak_text_color();
+    for dx in [4.0f32, 10.0] {
+        for dy in [4.0f32, 8.0, 12.0] {
+            painter.circle_filled(rect.min + egui::vec2(dx, dy), 1.3, color);
+        }
+    }
+    if response.drag_started() {
+        egui::DragAndDrop::set_payload(ui.ctx(), PanelDrag { panel });
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    if response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
 }
 
 /// The "Dock to…" menu button (right-aligned in a panel header).
