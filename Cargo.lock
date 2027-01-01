@@ -2463,6 +2463,7 @@ dependencies = [
  "egui",
  "engineer-agent",
  "engineer-core",
+ "engineer-mujoco",
  "engineer-scene",
  "engineer-ui",
  "glam",

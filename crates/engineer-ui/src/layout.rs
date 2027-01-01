@@ -220,10 +220,37 @@ pub struct UiPreferences {
     pub textured_materials: bool,
     #[serde(default)]
     pub domain_enabled: DomainToggles,
+    /// MuJoCo solver settings (M23), only used while the domain is on.
+    #[serde(default)]
+    pub mujoco: MujocoSettings,
     /// Internal AI assistant configuration (M21). The API key lives
     /// only in app preferences (ui_prefs.json), never in projects.
     #[serde(default)]
     pub assistant: AssistantPrefs,
+}
+
+/// MuJoCo solver settings (Preferences > Physics > MuJoCo).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MujocoSettings {
+    /// Fixed integration timestep (seconds).
+    #[serde(default = "default_mujoco_timestep")]
+    pub timestep: f32,
+    /// Solver iterations per step (0 = engine default).
+    #[serde(default)]
+    pub iterations: u32,
+}
+
+fn default_mujoco_timestep() -> f32 {
+    0.002
+}
+
+impl Default for MujocoSettings {
+    fn default() -> Self {
+        Self {
+            timestep: default_mujoco_timestep(),
+            iterations: 0,
+        }
+    }
 }
 
 /// AI assistant preferences (Preferences > Assistant).
@@ -292,6 +319,7 @@ impl Default for UiPreferences {
             rendering_quality: RenderingQuality::Medium,
             textured_materials: false,
             domain_enabled: DomainToggles::default(),
+            mujoco: MujocoSettings::default(),
             assistant: AssistantPrefs::default(),
         }
     }

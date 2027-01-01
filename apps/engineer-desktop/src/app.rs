@@ -128,6 +128,126 @@ pub(crate) struct RunState {
     pub agent_event_rx: Option<Mutex<std::sync::mpsc::Receiver<engineer_agent::AgentEvent>>>,
 }
 
+/// MuJoCo solver instances (M23), one per robot, active while the
+/// MuJoCo domain is enabled in Settings > Physics. Rebuilt whenever
+/// the robot set or solver config changes. The map is mutex-wrapped
+/// because `dyn PhysicsSolver` is `Send` but not `Sync`.
+#[derive(Resource, Default)]
+pub(crate) struct MujocoState {
+    solvers: std::sync::Mutex<std::collections::HashMap<String, Box<dyn engineer_core::PhysicsSolver>>>,
+    /// Fingerprint of (robot names + config) the solvers were built for.
+    fingerprint: String,
+}
+
+impl MujocoState {
+    fn fingerprint(app_state: &AppState) -> String {
+        let names: Vec<&str> = app_state.project.robots.iter().map(|r| r.name.as_str()).collect();
+        format!(
+            "{}|{:.6}|{}",
+            names.join(","),
+            app_state.ui_prefs.mujoco.timestep,
+            app_state.ui_prefs.mujoco.iterations
+        )
+    }
+
+    fn rebuild(&mut self, app_state: &AppState) {
+        let config = engineer_core::SolverConfig {
+            timestep: app_state.ui_prefs.mujoco.timestep.max(0.0001) as f64,
+            iterations: app_state.ui_prefs.mujoco.iterations,
+            gravity: [0.0, 0.0, -9.81],
+        };
+        let mut solvers: std::collections::HashMap<String, Box<dyn engineer_core::PhysicsSolver>> =
+            std::collections::HashMap::new();
+        for robot in &app_state.project.robots {
+            match engineer_mujoco::MujocoSolver::new(robot.clone(), config) {
+                Ok(solver) => {
+                    solvers.insert(robot.name.clone(), Box::new(solver));
+                }
+                Err(e) => {
+                    eprintln!("MuJoCo solver build failed for '{}': {e}", robot.name);
+                }
+            }
+        }
+        if let Ok(mut guard) = self.solvers.lock() {
+            *guard = solvers;
+        }
+        self.fingerprint = Self::fingerprint(app_state);
+    }
+}
+
+/// Step active MuJoCo solvers with the current motor commands and
+/// write simulated joint positions back for the viewport. No-ops
+/// (after clearing) while the domain is disabled.
+fn step_mujoco(
+    app_state: Res<AppState>,
+    mut values: ResMut<JointValues>,
+    mut mujoco: ResMut<MujocoState>,
+) {
+    if !app_state.ui_prefs.domain_enabled.mujoco {
+        let was_empty = mujoco
+            .solvers
+            .lock()
+            .map(|mut solvers| {
+                let empty = solvers.is_empty();
+                solvers.clear();
+                empty
+            })
+            .unwrap_or(true);
+        if !was_empty {
+            mujoco.fingerprint.clear();
+        }
+        return;
+    }
+    let fp = MujocoState::fingerprint(&app_state);
+    if mujoco.fingerprint != fp {
+        mujoco.rebuild(&app_state);
+    }
+    // Mirror motor commands: position values are the setpoints; velocity/
+    // torque/enabled ride along the shared JointValues maps.
+    let robots = app_state.project.robots.clone();
+    let timestep = app_state.ui_prefs.mujoco.timestep.max(0.0001) as f64;
+    let Ok(mut solvers) = mujoco.solvers.lock() else {
+        return;
+    };
+    if solvers.is_empty() {
+        return;
+    }
+    for robot in &robots {
+        let Some(solver) = solvers.get_mut(&robot.name) else {
+            continue;
+        };
+        for joint in robot.movable_joints() {
+            let key = JointValues::key(&robot.name, &joint.name);
+            let mode = values.motor_modes.get(&key).copied().unwrap_or(joint.motor_mode);
+            let enabled = values.motor_enabled.get(&key).copied().unwrap_or(true);
+            let value = match mode {
+                engineer_core::MotorMode::Velocity => {
+                    values.motor_velocities.get(&key).copied().unwrap_or(0.0) as f64
+                }
+                engineer_core::MotorMode::Torque => {
+                    values.motor_torques.get(&key).copied().unwrap_or(0.0) as f64
+                }
+                _ => values.get(&robot.name, &joint.name) as f64,
+            };
+            solver.set_joint_command(
+                joint,
+                engineer_core::JointCommand {
+                    joint: joint.name.clone(),
+                    value,
+                    enabled,
+                },
+            );
+        }
+        solver.step(timestep);
+        let state = solver.state();
+        for (joint_name, q) in state.positions {
+            values
+                .positions
+                .insert(JointValues::key(&robot.name, &joint_name), q as f32);
+        }
+    }
+}
+
 impl AppState {
     pub fn log(&mut self, level: LogLevel, message: impl Into<String>) {
         self.console_log.push(LogLine { level, message: message.into() });
@@ -180,6 +300,7 @@ impl Plugin for DesktopPlugin {
         app.init_resource::<AppState>()
             .init_resource::<BuildJob>()
             .init_resource::<RunState>()
+            .init_resource::<MujocoState>()
             .add_plugins((EguiPlugin::default(), ScenePlugin))
             // We attach the primary egui context explicitly (setup_cameras).
             // Auto-create would attach it to the first-found camera, which
@@ -194,7 +315,7 @@ impl Plugin for DesktopPlugin {
                 (init_viewport_image, setup_cameras, init_app_state).chain(),
             )
             .add_systems(EguiPrimaryContextPass, ui_system)
-            .add_systems(Update, (persist_layout_on_change, playback_timeline, poll_jobs));
+            .add_systems(Update, (persist_layout_on_change, playback_timeline, poll_jobs, step_mujoco));
     }
 }
 
@@ -1888,6 +2009,8 @@ fn build_settings_model(state: &AppState) -> SettingsModel {
         rendering_quality: state.ui_prefs.rendering_quality,
         textured_materials: state.ui_prefs.textured_materials,
         domains: state.ui_prefs.domain_enabled,
+        mujoco_timestep: state.ui_prefs.mujoco.timestep,
+        mujoco_iterations: state.ui_prefs.mujoco.iterations,
         use_project_appearance: state.ui_prefs.use_project_appearance,
         editing_project: state.ui_prefs.use_project_appearance,
         ai_provider: state.ui_prefs.assistant.provider.clone(),
@@ -1921,6 +2044,10 @@ fn prefs_from_model(model: &SettingsModel) -> UiPreferences {
         rendering_quality: model.rendering_quality,
         textured_materials: model.textured_materials,
         domain_enabled: model.domains,
+        mujoco: engineer_ui::MujocoSettings {
+            timestep: model.mujoco_timestep,
+            iterations: model.mujoco_iterations,
+        },
         assistant: assistant_prefs_from_model(model),
     }
     .clamp()
@@ -1949,6 +2076,8 @@ fn apply_profile_to_model(model: &mut SettingsModel, prefs: &UiPreferences) {
     model.rendering_quality = prefs.rendering_quality;
     model.textured_materials = prefs.textured_materials;
     model.domains = prefs.domain_enabled;
+    model.mujoco_timestep = prefs.mujoco.timestep;
+    model.mujoco_iterations = prefs.mujoco.iterations;
     model.use_project_appearance = prefs.use_project_appearance;
     model.ai_provider = prefs.assistant.provider.clone();
     model.ai_base_url = prefs.assistant.base_url.clone();
@@ -2116,6 +2245,10 @@ fn apply_settings_model(app_state: &mut AppState, model: &SettingsModel) {
     app_state.ui_prefs.rendering_quality = model.rendering_quality;
     app_state.ui_prefs.textured_materials = model.textured_materials;
     app_state.ui_prefs.domain_enabled = model.domains;
+    app_state.ui_prefs.mujoco = engineer_ui::MujocoSettings {
+        timestep: model.mujoco_timestep,
+        iterations: model.mujoco_iterations,
+    };
     app_state.ui_prefs.use_project_appearance = model.use_project_appearance;
     app_state.ui_prefs.assistant = assistant_prefs_from_model(model);
     app_state.ui_state.layout.left_open = model.panel_left;

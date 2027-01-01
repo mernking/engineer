@@ -1,7 +1,7 @@
 # Engineer — Status
 
 Last updated: 2026-12-26
-Current milestone: **M22 — CLI + MCP** (next; M21 agent complete — see `docs/ROADMAP.md`)
+Current milestone: **M24 — Project Chrono** (next; M23 MuJoCo complete — see `docs/ROADMAP.md`)
 State: M18 complete (incl. Preferences dialog, textured-off default, explorer folders), M19 starting
 
 ## Where we are
@@ -49,8 +49,9 @@ interface, keeping `docs/note.md` as the product specification.
 
 M21 complete (internal AI agent: providers, tool loop, desktop tools,
 permission tiers with approval prompt, Agent panel). M22 complete
-(headless executor + CLI + MCP over the same tool registry). Next: M23
-(physics foundation + MuJoCo).
+(headless executor + CLI + MCP over the same tool registry). M23
+complete (PhysicsSolver trait, URDF→MJCF, MuJoCo backend, Physics >
+MuJoCo settings, viewport solver stepping). Next: M24 (Project Chrono).
 
 State: M19 complete (C++ programming: universal motor API, SDK, Programs panel
 with live animation loop, per-URDF control files). M20 complete (C SDK

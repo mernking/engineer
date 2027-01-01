@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 engineer-core.workspace = true
+engineer-mujoco.workspace = true
 engineer-agent.workspace = true
 engineer-scene.workspace = true
 engineer-ui.workspace = true

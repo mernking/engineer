@@ -304,7 +304,7 @@ mod tests {
         let joint = solver.robot().joints[0].clone();
         solver.set_joint_command(
             &joint,
-            JointCommand { joint: "j1", value: 0.5, enabled: true },
+            JointCommand { joint: "j1".to_string(), value: 0.5, enabled: true },
         );
         for _ in 0..2500 {
             solver.step(0.002);
@@ -319,7 +319,7 @@ mod tests {
         let joint = solver.robot().joints[0].clone();
         solver.set_joint_command(
             &joint,
-            JointCommand { joint: "j1", value: 10.0, enabled: true },
+            JointCommand { joint: "j1".to_string(), value: 10.0, enabled: true },
         );
         for _ in 0..250 {
             solver.step(0.002);

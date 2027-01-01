@@ -12,10 +12,10 @@
 use crate::robot::{Joint, Robot};
 
 /// One actuator command for one movable joint (universal motor surface).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct JointCommand {
     /// Which joint (by name within its robot).
-    pub joint: &'static str,
+    pub joint: String,
     /// Motor mode index-free value: the servo setpoint in the mode set
     /// via `set_mode` (position rad/m, velocity rad/s, torque N·m).
     pub value: f64,

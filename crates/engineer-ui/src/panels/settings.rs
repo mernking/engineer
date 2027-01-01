@@ -81,6 +81,9 @@ pub struct SettingsModel {
     pub rendering_quality: RenderingQuality,
     pub textured_materials: bool,
     pub domains: DomainToggles,
+    /// MuJoCo settings (M23).
+    pub mujoco_timestep: f32,
+    pub mujoco_iterations: u32,
     // Assistant (AI agent)
     pub ai_provider: String,
     pub ai_base_url: String,
@@ -135,6 +138,8 @@ impl SettingsModel {
             }
             SettingsPage::Physics => {
                 self.domains = DomainToggles::default();
+                self.mujoco_timestep = 0.002;
+                self.mujoco_iterations = 0;
             }
         }
     }
@@ -642,6 +647,24 @@ fn draw_physics_page(ui: &mut Ui, model: &mut SettingsModel) -> SettingsAction {
         }
     });
 
+    ui.add_space(10.0);
+    ui.separator();
+    ui.strong("MuJoCo");
+    ui.weak("Dynamics backend for articulated robots/humanoids. While enabled, joint motion in the viewport is simulated (gravity, inertia, contacts, effort limits) instead of pure FK; sliders and programs still drive the same motor commands.");
+    Grid::new("mujoco_settings_grid")
+        .num_columns(2)
+        .spacing([20.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Timestep (s)");
+            ui.add(Slider::new(&mut model.mujoco_timestep, 0.0005..=0.016).clamping(egui::SliderClamping::Always));
+            ui.end_row();
+            ui.label("Solver iterations (0 = engine default)");
+            ui.add(Slider::new(&mut model.mujoco_iterations, 1..=200).clamping(egui::SliderClamping::Always).custom_formatter(|n, _range| {
+                if (n - 1.0).abs() < 0.5 { "auto".to_string() } else { format!("{n:.0}") }
+            }));
+            ui.end_row();
+        });
+
     SettingsAction::None
 }
 
@@ -668,6 +691,8 @@ mod tests {
             rendering_quality: RenderingQuality::Medium,
             textured_materials: false,
             domains: DomainToggles::default(),
+            mujoco_timestep: 0.002,
+            mujoco_iterations: 0,
             ai_provider: "openai".to_string(),
             ai_base_url: String::new(),
             ai_model: String::new(),

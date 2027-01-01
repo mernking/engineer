@@ -6,7 +6,7 @@ pub mod shell;
 pub mod theme;
 
 pub use layout::{
-    AssistantPrefs, BottomTab, DockPanelId, DockPosition, DomainToggles, LayoutState,
+    AssistantPrefs, BottomTab, DockPanelId, DockPosition, DomainToggles, LayoutState, MujocoSettings,
     RenderingQuality, RightTab, UiDensity, UiPreferences,
 };
 pub use panels::programs::{ProgramCommand, ProgramsOutput, ProgramsView};

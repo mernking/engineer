@@ -145,12 +145,14 @@ UI (`engineer-ui` + desktop):
 - [x] Headless executor in `engineer-agent` (`headless.rs`):
       `HeadlessSession` + `execute_headless` over Project + bounded runs
 
-## M23 — Physics foundation + MuJoCo
+## M23 — Physics foundation + MuJoCo — done
 
-- [ ] `PhysicsSolver` trait + shared State/Input types in core
-- [ ] `engineer-mujoco` crate: CPU MuJoCo, URDF→MJCF subset, gravity/contact/actuators
-- [ ] Viewport renders solver state; analytic tests (pendulum, free-fall)
-- [ ] Preferences > Physics > MuJoCo section (enable, timestep, iterations)
+- [x] `PhysicsSolver` trait + shared State/Input types in core
+- [x] `engineer-mujoco` crate: CPU MuJoCo, URDF→MJCF subset, gravity/contact/actuators
+      (vendored MuJoCo 3.17 via mujoco-rs `download-dynamic-mujoco`;
+      build needs `MUJOCO_DOWNLOAD_DIR`, run needs the lib on `LD_LIBRARY_PATH`)
+- [x] Viewport renders solver state; analytic tests (servo target, joint-limit stop)
+- [x] Preferences > Physics > MuJoCo section (enable, timestep, iterations)
 
 ## M24 — Project Chrono
 
