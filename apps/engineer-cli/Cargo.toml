@@ -1,0 +1,17 @@
+[package]
+name = "engineer-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Engineer headless CLI: project/robot/build/simulation/agent commands over the shared tool registry."
+
+[[bin]]
+name = "engineer-cli"
+path = "src/main.rs"
+
+[dependencies]
+engineer-core.workspace = true
+engineer-agent.workspace = true
+serde.workspace = true
+serde_json.workspace = true

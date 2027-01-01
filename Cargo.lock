@@ -2399,6 +2399,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "engineer-cli"
+version = "0.1.0"
+dependencies = [
+ "engineer-agent",
+ "engineer-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "engineer-core"
 version = "0.1.0"
 dependencies = [
@@ -2422,6 +2432,16 @@ dependencies = [
  "engineer-ui",
  "glam",
  "rfd",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "engineer-mcp"
+version = "0.1.0"
+dependencies = [
+ "engineer-agent",
+ "engineer-core",
  "serde",
  "serde_json",
 ]

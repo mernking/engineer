@@ -134,10 +134,16 @@ UI (`engineer-ui` + desktop):
       (Ask parks write/exec calls with an Approve/Deny prompt in the panel)
 - [x] Agent panel tab: transcript, input, Send/Stop, tool-call log
 
-## M22 — CLI + MCP (Phase 5b)
+## M22 — CLI + MCP (Phase 5b) — done
 
-- [ ] `apps/engineer-cli` headless commands on the shared tool registry
-- [ ] `apps/engineer-mcp` stdio MCP server, permission tiers
+- [x] `apps/engineer-cli` headless commands on the shared tool registry
+      (`project create/validate/inspect`, `robot import/inspect/set-joint`,
+      `build`, `simulation run/validate/export`, `agent run/tools`;
+      `--json` raw output, exit codes 0/1/2)
+- [x] `apps/engineer-mcp` stdio MCP server (JSON-RPC: initialize,
+      tools/list, tools/call, ping), same permission tiers
+- [x] Headless executor in `engineer-agent` (`headless.rs`):
+      `HeadlessSession` + `execute_headless` over Project + bounded runs
 
 ## M23 — Physics foundation + MuJoCo
 

@@ -1,0 +1,17 @@
+[package]
+name = "engineer-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Engineer MCP server: stdio JSON-RPC over the shared tool registry."
+
+[[bin]]
+name = "engineer-mcp"
+path = "src/main.rs"
+
+[dependencies]
+engineer-core.workspace = true
+engineer-agent.workspace = true
+serde.workspace = true
+serde_json.workspace = true

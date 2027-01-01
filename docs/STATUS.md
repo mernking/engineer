@@ -48,8 +48,9 @@ interface, keeping `docs/note.md` as the product specification.
 ## In progress
 
 M21 complete (internal AI agent: providers, tool loop, desktop tools,
-permission tiers with approval prompt, Agent panel). Next: M22
-(CLI + MCP over the same tool registry).
+permission tiers with approval prompt, Agent panel). M22 complete
+(headless executor + CLI + MCP over the same tool registry). Next: M23
+(physics foundation + MuJoCo).
 
 State: M19 complete (C++ programming: universal motor API, SDK, Programs panel
 with live animation loop, per-URDF control files). M20 complete (C SDK
