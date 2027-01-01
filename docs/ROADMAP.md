@@ -44,6 +44,12 @@ everything after, so each phase fits the ones before it.
    stepped, and reports "disabled" to tools/agent instead of erroring
    cryptically — so a low-end machine runs FK + programming + agent
    with heat/MCU/electronics off, and enables domains as needed.
+8. **Lightweight stack (2027-01-01).** Bevy was removed: the viewport
+   is a small custom wgpu renderer (`engineer-renderer`, ported from
+   the `swarm-ui-author` branch) hosted by eframe/egui. Rationale:
+   Bevy's ECS/render stack dominated build times and binary size for
+   what this app actually uses (one viewport, meshes, picking). Core,
+   UI, physics, agent, CLI, and MCP are untouched by the swap.
 
 ## M19 — C++ programming environment (Phase 3)
 

@@ -1,5 +1,6 @@
 /target
 /programs/
+/third_party/
 **/*.rs.bk
 *.pdb
 .DS_Store

@@ -308,6 +308,30 @@ pub struct Robot {
     pub links: Vec<Link>,
     #[serde(default)]
     pub joints: Vec<Joint>,
+    /// Gear pairs / powertrain shafts (M24, Chrono). Empty for plain
+    /// articulated robots; solvers that don't model gears ignore them
+    /// (kinematic coupling is still enforced by joint limits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gears: Vec<GearPair>,
+}
+
+/// A gear pair coupling two revolute joints with a fixed ratio
+/// (`ratio = teeth(driver) / teeth(driven)`, sign included for external
+/// mesh). The driver shaft is a motor like any other (principle 6).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GearPair {
+    /// Driver joint name.
+    pub driver_joint: String,
+    /// Driven joint name.
+    pub driven_joint: String,
+    /// Output/input angular velocity ratio (signed).
+    pub ratio: f32,
+    /// Optional module (mm) / teeth counts for diagnostics; unused by
+    /// the kinematic solver, used by Chrono gear geometry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teeth_driver: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teeth_driven: Option<u32>,
 }
 
 impl Robot {

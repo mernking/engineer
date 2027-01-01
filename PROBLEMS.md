@@ -61,11 +61,14 @@ switched by mode. Matters once Chrono coupling (M25) needs honest
 torque exchange. **Status: open.**
 
 ### P-009 — Chrono FFI build is heavy (M24)
-Project Chrono builds from source via CMake (CPU core+vehicle subset,
-no CUDA/MKL). First build will take a while and needs disk headroom
-(see P-002). Plan: build once into `third_party/chrono` (gitignored),
-link via `CHRONO_DIR` env like MuJoCo's `MUJOCO_DOWNLOAD_DIR`.
-**Status: open (planned for M24).**
+Project Chrono has **no prebuilt binaries** on GitHub (source-only) and
+the PyPI `pychrono` wheel is an 11 KB stub; the real `pychrono` needs
+conda (not installed). So M24 builds Chrono core+vehicle from source
+via CMake (CPU subset, no CUDA/MKL) into `third_party/chrono-install`
+(gitignored), linked via a `CHRONO_DIR` env like MuJoCo's
+`MUJOCO_DOWNLOAD_DIR`. First build is long and needs disk headroom
+(see P-002); run it only when the machine is otherwise idle.
+**Status: open (deferred until machine idle).**
 
 ## Agent / tools
 
