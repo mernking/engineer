@@ -122,7 +122,7 @@ pub mod mjcf {
     pub fn robot_to_mjcf(robot: &Robot, config: &SolverConfig) -> String {
         let mut out = String::new();
         out.push_str(&format!(
-            "<mujoco model=\"{}\">\n  <option timestep=\"{:.6}\" gravity=\"{}\"/>\n  <worldbody>\n    <geom name=\"ground\" type=\"plane\" size=\"10 10 0.1\" rgba=\"0.3 0.3 0.3 1\"/>\n",
+            "<mujoco model=\"{}\">\n  <compiler angle=\"radian\"/>\n  <option timestep=\"{:.6}\" gravity=\"{}\"/>\n  <worldbody>\n    <geom name=\"ground\" type=\"plane\" size=\"10 10 0.1\" rgba=\"0.3 0.3 0.3 1\"/>\n",
             esc(&robot.name),
             config.timestep,
             nums(&[
@@ -290,7 +290,7 @@ pub mod mjcf {
         // Position-servo actuators for every movable joint.
         out.push_str("  </worldbody>\n  <actuator>\n");
         for joint in robot.movable_joints() {
-            let (kp, kv, forcerange) = (50.0f32, 5.0f32, joint.limit.as_ref().map(|l| l.effort.max(0.0)));
+            let (kp, kv, forcerange) = (50.0f32, 10.0f32, joint.limit.as_ref().map(|l| l.effort.max(0.0)));
             out.push_str(&format!(
                 "    <position name=\"{}_servo\" joint=\"{}\" kp=\"{kp}\" kv=\"{kv}\"{} ctrlrange=\"-3.14159 3.14159\"/>\n",
                 esc(&joint.name),

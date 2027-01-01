@@ -1,0 +1,11 @@
+[package]
+name = "engineer-mujoco"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "MuJoCo dynamics backend for Engineer: implements the core PhysicsSolver trait over mujoco-rs."
+
+[dependencies]
+engineer-core.workspace = true
+mujoco-rs = { version = "7", features = ["download-dynamic-mujoco"] }
