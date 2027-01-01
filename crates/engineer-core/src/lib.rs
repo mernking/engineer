@@ -8,6 +8,7 @@ pub mod fk;
 pub mod ik;
 pub mod mesh;
 pub mod motor;
+pub mod physics;
 pub mod programming;
 pub mod project;
 pub mod raycast;
@@ -21,6 +22,7 @@ pub use fk::{FkError, bounding_sphere, compute as forward_kinematics};
 pub use ik::{IkConfig, IkError, IkResult, solve_position as solve_ik_position};
 pub use mesh::{MeshData, MeshError, load_mesh, load_mesh_bytes};
 pub use motor::MotorState;
+pub use physics::{JointCommand, PhysicsSolver, SolverConfig, SolverState, mjcf};
 pub use programming::{
     BuildOutcome, RunOutcome, Runtime as ProgrammingRuntime, SourceLanguage, build_program,
     find_compiler, find_on_path, run_program_bounded,
